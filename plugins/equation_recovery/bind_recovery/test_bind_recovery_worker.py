@@ -117,88 +117,14 @@ def test_a_connected_model_is_a_state_transition_over_registers_and_memory():
     assert data["recovered_expression"].startswith("state' = step(state)")
 
 
-# --------------------------------------------------------------------------- #
-# Modelica
-# --------------------------------------------------------------------------- #
-import shutil  # noqa: E402
-import subprocess  # noqa: E402
+def test_bind_modelica_export_becomes_an_approximate_program():
+    export = {"source": "package BIND_blend\n  function blend ... end blend;\nend BIND_blend;\n",
+              "manifest": {"entry": "BIND_blend.blend", "fidelity": "approximate", "semantics": "float64",
+                           "admitted_models": {"region_080000be": "ab"}}}
+    program = w.modelica_program(export)
+    assert program["language"] == "modelica" and program["entry"] == "BIND_blend.blend"
+    assert program["fidelity"] == "approximate" and program["notes"] == "float64"
+    key, data, _ = w.to_standard(NODE, DETAIL, PROGRAM)
+    data["programs"].append(program)
+    assert not standards.check("equation_recovery", key, data).warnings
 
-import modelica_export as mo  # noqa: E402
-import pytest  # noqa: E402
-
-F32 = [{"name": f"x{i}", "type": "float32", "location": f"register:s{i}"} for i in range(3)]
-Y = [{"name": "y0", "type": "float32", "location": "register:s0"}]
-
-
-def _branch(cond, left, right, taken):
-    return {"condition": cond, "left": ["input_bits", left], "right": ["input_bits", right], "taken": taken}
-
-
-# saturate(x, lo, hi), as BIND recovered it: three paths split by two VFP compares.
-SATURATE = {"kind": "piecewise", "inputs": F32, "outputs": Y, "pieces": [
-    {"expression": "x1", "guard": {"input_bounds": [[-109, 126], [-4, -1], [1, 4]],
-                                   "predicate": {"branches": [_branch("mi", 0, 1, True)]}}},
-    {"expression": "x2", "guard": {"predicate": {"branches": [_branch("mi", 0, 1, False), _branch("gt", 0, 2, True)]}}},
-    {"expression": "x0", "guard": {"predicate": {"branches": [_branch("mi", 0, 1, False), _branch("gt", 0, 2, False)]}}},
-]}
-BLEND = {"kind": "piecewise", "inputs": F32, "outputs": Y,
-         "pieces": [{"expression": "(x1 * (1.0 - x2)) + (x2 * x0)", "guard": {}}]}
-SMOOTH_IN = [{"name": r, "type": "float32", "location": f"register:{r}"} for r in ("s0", "s1", "s2")] + \
-            [{"name": "r0", "type": "uint32", "location": "register:r0"}]
-
-
-def _call(addr, *args):
-    return ["call", addr, list(args), ["reg", "sp"], ["reg", "fpscr"]]
-
-
-S = [["reg", "s0"], ["reg", "s1"], ["reg", "s2"]]
-SMOOTH = {"kind": "guarded_function", "inputs": SMOOTH_IN, "outputs": [{"name": "s0", "type": "float32",
-                                                                         "location": "register:s0"}],
-          "domain": {"controls": {"r0": [0, 1, 2, 3]}}, "paths": [
-    {"guard": {"constraints": [{"condition": ["zero", ["reg", "r0"], True], "expected": True}]},
-     "body": {"result": ["reg", "s0"], "writes": [], "calls": []}},
-    {"guard": {"constraints": [{"condition": ["zero", ["reg", "r0"], True], "expected": False}]},
-     "body": {"result": _call(0x20, _call(0x10, *S, ["sub32", ["reg", "r0"], ["const", 1]]), S[1], S[2]),
-              "writes": [], "calls": []}},
-]}
-MODELS = {0x30: ("saturate", SATURATE), 0x20: ("blend", BLEND), 0x10: ("recursive_smooth", SMOOTH),
-          0x40: ("step", {"kind": "state_transition", "inputs": [], "outputs": []})}
-
-
-def test_guards_become_an_if_elseif_else_chain():
-    src = mo.generate({0x30: MODELS[0x30]}, "P")[0x30]["source"]
-    assert "if x0 < x1 then" in src and "elseif x0 > x2 then" in src and "\n      y0 := x0;" in src
-    assert "assert(false" not in src                   # the split is complete
-    assert "validated in [-109, 126]" in src
-
-
-def test_recursion_and_calls_pull_callees_into_the_package():
-    out = mo.generate(MODELS, "P")
-    src = out[0x10]["source"]
-    assert out[0x10]["entry"] == "P.recursive_smooth" and out[0x10]["fidelity"] == "approximate"
-    assert "y := blend(recursive_smooth(s0, s1, s2, (r0 - 1)), s1, s2);" in src
-    assert "function blend" in src and "function saturate" not in src
-    assert "unsupported" in out[0x40] and "control flow" in out[0x40]["unsupported"]
-
-
-def test_what_cannot_be_said_in_modelica_is_refused_not_invented():
-    odd = dict(BLEND, pieces=[{"expression": "reinterpret(x0)", "guard": {}}])
-    assert "operator" in mo.generate({1: ("odd", odd)}, "P")[1]["unsupported"]
-    caller = dict(SMOOTH, paths=[{"guard": {"constraints": []}, "body": {"result": _call(0x99, *S), "writes": []}}])
-    assert "no Modelica model" in mo.generate({1: ("c", caller)}, "P")[1]["unsupported"]
-
-
-@pytest.mark.skipif(not shutil.which("omc"), reason="OpenModelica (omc) not installed")
-def test_openmodelica_compiles_and_evaluates_it(tmp_path):
-    out = mo.generate(MODELS, "P")
-    (tmp_path / "s.mo").write_text(out[0x10]["source"])
-    (tmp_path / "t.mo").write_text(out[0x30]["source"].replace("package P", "package Q").replace("end P;", "end Q;"))
-    (tmp_path / "run.mos").write_text('loadFile("s.mo"); loadFile("t.mo");\n'
-                                      "P.recursive_smooth(2.0, 1.0, 0.25, 2);\n"
-                                      "Q.saturate(-9.0, -4.0, 4.0); Q.saturate(9.0, -4.0, 4.0); Q.saturate(1.5, -4.0, 4.0);\n"
-                                      "getErrorString();\n")
-    lines = subprocess.run(["omc", "run.mos"], cwd=tmp_path, capture_output=True, text=True,
-                           timeout=300).stdout.split()
-    assert lines[:2] == ["true", "true"]
-    assert [float(v) for v in lines[2:6]] == [1.0625, -4.0, 4.0, 1.5]
-    assert lines[6] == '""'

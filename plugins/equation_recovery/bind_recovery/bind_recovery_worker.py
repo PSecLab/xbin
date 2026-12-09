@@ -26,9 +26,6 @@ import urllib.request
 
 import xbin
 
-import sys
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # its sibling module, however it is loaded
-import modelica_export  # noqa: E402
 
 CATEGORY = "equation_recovery"
 BIND_ROOT = os.environ.get("BIND_ROOT", "")
@@ -352,18 +349,12 @@ class Session:
             self.proc.kill()
 
 
-def with_modelica(results, package):
-    """Add the Modelica engineering view to each result that has one; say why
-    not on the others. ``results`` is ``[(node, (key, data, confidence))]``."""
-    models = {key: (node.get("label") or node["id"], data["model"]) for node, (key, data, _) in results}
-    generated = modelica_export.generate(models, package)
-    for node, (key, data, _) in results:
-        mo = generated.get(key) or {"unsupported": "not translated"}
-        if "source" in mo:
-            data.setdefault("programs", []).append(mo)
-        else:
-            data["validation"]["modelica"] = f"not generated: {mo['unsupported']}"
-    return results
+def modelica_program(export):
+    """BIND's Modelica export (``/api/export-modelica``) as a standard program."""
+    manifest = export.get("manifest") or {}
+    return {"language": "modelica", "source": export["source"], "entry": manifest.get("entry"),
+            "fidelity": manifest.get("fidelity", "approximate"), "notes": manifest.get("semantics"),
+            "sha256": hashlib.sha256(export["source"].encode()).hexdigest(), "manifest": portable(manifest)}
 
 
 def write_runtime_config():
@@ -424,12 +415,16 @@ class BindRecovery:
             except Exception as e:                      # one odd model must not drop the rest
                 print(f"[bind] {fid}: cannot convert ({type(e).__name__}: {e})")
                 continue
-            if result:
-                results.append((node, result))
-        try:
-            with_modelica(results, f"BIND_{str(graph.get('target_id', ''))[:12] or 'model'}")
-        except Exception as e:                          # the exact models still go out
-            print(f"[bind] Modelica generation failed ({type(e).__name__}: {e})")
+            if not result:
+                continue
+            data = result[1]
+            try:                                        # the engineering view, when BIND can give one
+                data.setdefault("programs", []).append(
+                    modelica_program(session.call(f"/api/export-modelica?function_id={fid}")))
+            except urllib.error.HTTPError as e:
+                data["validation"]["modelica"] = (json.loads(e.read() or b"{}").get("error")
+                                                  or f"Modelica export unavailable ({e.code})")
+            results.append((node, result))
         posted = sum(bool(xbin.post_result(item_key=key, data=data, confidence=conf))
                      for _, (key, data, conf) in results)
         modelica = sum(any(p.get("language") == "modelica" for p in data.get("programs", []))
