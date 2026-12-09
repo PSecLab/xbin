@@ -124,3 +124,43 @@ def test_no_duplicate_backend_names():
             continue
         assert name not in seen, f"backend name {name!r} claimed by both {seen[name]} and {plugin_dir}"
         seen[name] = plugin_dir
+
+
+@pytest.mark.parametrize("plugin_dir,manifest,worker_file", DISCOVERED, ids=IDS)
+def test_declared_display_is_well_formed(plugin_dir, manifest, worker_file):
+    """A display rule the core silently drops is a result that quietly shows as
+    raw JSON; make a malformed [display.<category>] entry fail here instead."""
+    from plugin_manifest import manifest_display
+    declared = manifest.get("display") or {}
+    assert isinstance(declared, dict), "`display` must be a table of [display.<category>] tables"
+    parsed = manifest_display(manifest)
+    for category, spec in declared.items():
+        assert isinstance(spec, dict), f"[display.{category}] must be a table"
+        unknown = set(spec) - {"headline", "prompt", "details"}
+        assert not unknown, f"[display.{category}] has unknown keys {sorted(unknown)}"
+        for key in ("headline", "prompt", "details"):
+            entries = spec.get(key)
+            if entries is None:
+                continue
+            entries = entries if isinstance(entries, list) else [entries]
+            kept = parsed.get(category, {}).get(key, [])
+            assert len(kept) == len(entries), (
+                f"{len(entries) - len(kept)} of {len(entries)} [display.{category}].{key} "
+                "entries were rejected as malformed")
+
+
+@pytest.mark.parametrize("plugin_dir,manifest,worker_file", DISCOVERED, ids=IDS)
+def test_declared_llm_is_well_formed(plugin_dir, manifest, worker_file):
+    """An [llm] env mapping the core drops leaves the plugin's tool without an
+    endpoint, which surfaces only as a confusing failure deep inside it."""
+    from plugin_manifest import LLM_ENV_KEYS, manifest_llm
+    declared = manifest.get("llm")
+    if declared is None:
+        return
+    assert declared is True or isinstance(declared, dict), "`llm` must be true or an [llm] table"
+    if isinstance(declared, dict):
+        unknown = set(declared) - {"required", "env"}
+        assert not unknown, f"[llm] has unknown keys {sorted(unknown)}"
+        env = declared.get("env") or {}
+        assert len(manifest_llm(manifest)["env"]) == len(env), (
+            f"[llm].env keys must be among {LLM_ENV_KEYS} and values valid variable names")

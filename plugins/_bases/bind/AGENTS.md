@@ -38,7 +38,8 @@ a direct check that the inherited files are present).
 
 **Do not** use the submodule's `docker/build_docker.sh` — it is stale (references
 a non-existent `Dockerfile.bind`, reads a `gemini.key`). `build.sh` uses the real
-`Dockerfile` and passes no Gemini key; xbin drives a local ollama.
+`Dockerfile` and passes no Gemini key; every LLM step goes to the fleet's shared LLM
+(`[llm]` in each manifest maps it onto Morpheus's `END_POINT_*` variables).
 
 The image bakes in Binary Ninja **and its license**. Keep it local, never push
 it. `build.conf` is gitignored; only `build.conf.example` is tracked.

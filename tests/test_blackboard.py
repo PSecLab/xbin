@@ -89,3 +89,23 @@ def test_ranker_update(clean_redis):
         time.sleep(0.05)
     assert state is not None
     assert state['hypotheses'][0]['score'] == 99.9
+
+def test_heartbeat_keeps_registration_fields(clean_redis):
+    """A heartbeat refreshes liveness without erasing what registration recorded
+    (role flags, display name, description) -- the dashboard reads those."""
+    from xbin_orchestrator import orchestrator_pb2
+
+    w = Worker(name='test_validator', category='function_boundary', version='1.0',
+               is_validator=True, display_name='Test Validator', description='checks things')
+    assert w.register() is True
+    before = json.loads(clean_redis.hget('xbin:worker_health', w.worker_id))
+
+    w._stub.Heartbeat(orchestrator_pb2.HeartbeatRequest(worker_id=w.worker_id, status_message='busy'))
+    after = json.loads(clean_redis.hget('xbin:worker_health', w.worker_id))
+
+    assert after['message'] == 'busy'
+    assert after['last_heartbeat'] >= before['last_heartbeat']
+    assert after['is_validator'] is True
+    assert after['display_name'] == 'Test Validator'
+    assert after['description'] == 'checks things'
+    assert after['backend'] == 'test_validator'

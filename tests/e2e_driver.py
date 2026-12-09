@@ -333,17 +333,14 @@ def poll_results(client: XbinClient, require_categories, plugins, timeout: float
         f"results not populated within {timeout}s (last counts: {seen_counts})")
 
 
-def _resolved_text(data):
-    if isinstance(data, str):
-        return data
-    if data.get("known_function"):
-        return f"Identity: {data['known_function']}"
-    if data.get("recovered_expression"):
-        return f"Expr: {data['recovered_expression']}"
-    if data.get("explanation"):
-        first = next((l.strip() for l in str(data["explanation"]).splitlines() if l.strip()), "")
-        return first[:80]
-    return json.dumps(data)[:60]
+def _resolved_text(state, top):
+    """The orchestrator's rendering of the top result (from the producing
+    plugin's declared headline); a JSON preview if it sent none."""
+    text = state.get("display_summary")
+    if text:
+        return text[:80]
+    data = top.get("data")
+    return data if isinstance(data, str) else json.dumps(data)[:60]
 
 
 def summarize(client: XbinClient, categories, expected_backends=()):
@@ -369,7 +366,9 @@ def summarize(client: XbinClient, categories, expected_backends=()):
                 b = h.get("backend", "?")
                 backends[b] = backends.get(b, 0) + 1
                 grand_backends[b] = grand_backends.get(b, 0) + 1
-            vc = len(top.get("validators", []))
+            # Stamps live on the item, keyed by the hypothesis they target.
+            vc = sum(1 for v in state.get("verifications", [])
+                     if v.get("target_id") == top.get("id") and v.get("verdict") == "PASS")
             boosted = float(top.get("score", 0)) >= 1.5  # arbiter _SCORE_SINGLE/_CONSENSUS
             flags = []
             if status == "CONFLICTED":
@@ -380,7 +379,7 @@ def summarize(client: XbinClient, categories, expected_backends=()):
                 flags.append("arbiter")
             flag_s = f"  [{', '.join(flags)}]" if flags else ""
             print(f"  {item_key}  via {top.get('backend'):<20} "
-                  f"score={top.get('score')}  {_resolved_text(top.get('data') or {})}{flag_s}",
+                  f"score={top.get('score')}  {_resolved_text(state, top)}{flag_s}",
                   flush=True)
         print(f"  -- {conflicts} conflicted; hypotheses by backend: "
               + ", ".join(f"{b}:{n}" for b, n in sorted(backends.items())), flush=True)

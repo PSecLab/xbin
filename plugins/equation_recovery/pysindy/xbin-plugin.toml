@@ -10,3 +10,32 @@ shm_size = "1g"
 [[mounts]]
 cache  = "job_outputs"
 target = "/home/bind/Morpheus/job_outputs"
+
+# The fleet's shared LLM, configured (and when required, started) by the orchestrator.
+# Morpheus reads its endpoint from END_POINT_*, so map the gateway onto those.
+[llm]
+required = false   # the base image's tooling reads it, but this plugin makes no LLM calls
+env = { url = "END_POINT_URL", model = "END_POINT_MODEL", api_key = "END_POINT_APIKEY" }
+
+# How results posted to equation_recovery read on the dashboard, the REST API and libxbin.
+# The core knows no category's result_data schema; see
+# src/xbin_orchestrator/display.py for the template syntax.
+[display.equation_recovery]
+headline = [
+  "{known_function} — {explanation|section:Summary of Functionality}",
+  "{explanation|section:Summary of Functionality}",
+  "{known_function}",
+  { template = "symbolic expression (open Details for the simplified form)", requires = ["recovered_expression"] },
+]
+prompt = [
+  "In one or two plain sentences, describe what the function '{known_function}' does. No preamble, no code.",
+  "Rewrite this SMT2 bit-vector expression as a concise, human-readable formula (or a one-line plain-English description of what it computes). Output ONLY the simplified result, no preamble, no raw SMT2:\n\n{recovered_expression}",
+]
+details = [
+  { field = "known_function", label = "Identity" },
+  { field = "confidence", label = "Confidence" },
+  { field = "matchers", label = "Matchers" },
+  { field = "explanation", label = "Explanation" },
+  { field = "recovered_expression", label = "Raw SMT2" },
+  { field = "output_dir", label = "Output" },
+]

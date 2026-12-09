@@ -13,9 +13,6 @@ ENV PYTHONPATH=/opt/xbin_sdk:/opt/xbin_bind:/home/bind/Morpheus \
     MORPHEUS_ROOT=/home/bind/Morpheus \
     XBIN_ORCHESTRATOR=localhost:50051 \
     REDIS_HOST=localhost \
-    END_POINT_URL=http://127.0.0.1:11434/v1 \
-    END_POINT_MODEL=qwen2.5-coder:7b \
-    END_POINT_APIKEY=ollama \
     BIND_ARBITER_LLM_MODE=on-conflict \
     PYTHONUNBUFFERED=1
 

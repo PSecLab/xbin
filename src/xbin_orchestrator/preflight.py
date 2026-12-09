@@ -35,12 +35,14 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
+import json
 import os
 import shutil
 import socket
 import subprocess
 import sys
 import traceback
+import urllib.request
 
 # src/xbin_orchestrator/ -> repo root is two levels up. Mirrors the same
 # computation in main.py, and keeps the plugin walk working from a checkout.
@@ -123,6 +125,78 @@ def check_python_deps():
     return Check("python deps", FAIL, f"missing {missing} -> make setup")
 
 
+def _llm_users(tier, plugins_dir=PLUGINS_DIR):
+    """Plugins in `tier` whose manifest requires the shared LLM ([llm], not
+    `required = false`). Mirrors plugin_manifest.manifest_llm with stdlib only."""
+    try:
+        import tomllib
+    except ImportError:          # python < 3.11: cannot read manifests here
+        return []
+    users = []
+    for root, _dirs, files in os.walk(plugins_dir):
+        if "Dockerfile" not in files or "xbin-plugin.toml" not in files:
+            continue
+        try:
+            with open(os.path.join(root, "xbin-plugin.toml"), "rb") as fh:
+                m = tomllib.load(fh)
+        except Exception:
+            continue
+        decl = m.get("llm")
+        required = decl is True or (isinstance(decl, dict) and decl.get("required", True) is not False)
+        if required and tier in (m.get("tiers") or []):
+            users.append(m.get("name") or os.path.basename(root))
+    return sorted(users)
+
+
+def _http_ok(url, timeout=3):
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return resp.status < 500, resp.read()
+    except Exception:
+        return False, b""
+
+
+def check_llm(tier):
+    """The fleet's shared LLM, when a plugin in `tier` requires it. Reads the
+    same XBIN_LLM_* settings as llm.load_config (stdlib-only copy)."""
+    users = _llm_users(tier)
+    if not users:
+        return None
+    upstream = (os.environ.get("XBIN_LLM_UPSTREAM") or os.environ.get("OLLAMA_URL") or "").rstrip("/")
+    if upstream.endswith("/chat/completions"):
+        upstream = upstream[: -len("/chat/completions")]
+    managed = not upstream
+    upstream = upstream or "http://127.0.0.1:11434/v1"
+    model = os.environ.get("XBIN_LLM_MODEL") or os.environ.get("OLLAMA_MODEL") or "qwen2.5-coder:7b"
+    autostart = os.environ.get("XBIN_LLM_AUTOSTART", "1").strip().lower() not in ("0", "false", "no", "off")
+    name = "shared LLM"
+    ok, _ = _http_ok(f"{upstream}/models")
+    if ok:
+        if managed:
+            _, body = _http_ok(f"{upstream[:-3]}/api/tags")
+            try:
+                names = [x.get("name", "") for x in json.loads(body or b"{}").get("models", [])]
+            except ValueError:
+                names = []
+            if not any(n in (model, f"{model}:latest") for n in names):
+                rc, out = _run(["docker", "ps", "--filter", "name=^xbin-llm$", "--format", "{{.Names}}"],
+                               timeout=15)
+                if rc == 0 and "xbin-llm" in out:
+                    return Check(name, WARN, f"{model} not downloaded yet; the orchestrator pulls it into "
+                                 f"xbin-llm when {', '.join(users)} start (several GB, one time)",
+                                 required=False)
+                return Check(name, FAIL, f"the server on :11434 is not xbin's and lacks {model} "
+                             f"(has: {', '.join(names) or 'none'}) -> pull {model} there, or set "
+                             "XBIN_LLM_MODEL to one it has")
+        return Check(name, PASS, f"{upstream} ({model}) for {', '.join(users)}")
+    if managed and autostart:
+        return Check(name, WARN, f"not running; the orchestrator starts it when {', '.join(users)} "
+                     "start (first start downloads the image and model)", required=False)
+    hint = ("start it, or unset XBIN_LLM_UPSTREAM to let xbin run one" if not managed
+            else "start one on :11434, or drop XBIN_LLM_AUTOSTART=0")
+    return Check(name, FAIL, f"{upstream} unreachable; needed by {', '.join(users)} -> {hint}")
+
+
 # --------------------------------------------------------------------------
 # Plugin-contributed checks
 # --------------------------------------------------------------------------
@@ -175,6 +249,9 @@ def run_checks(tier="smoke", attach=False):
         check_ports(attach),
         check_python_deps(),
     ]
+    llm_check = check_llm(tier)
+    if llm_check:
+        checks.append(llm_check)
     checks.extend(discover_plugin_checks(tier))
     return checks
 

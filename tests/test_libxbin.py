@@ -124,3 +124,33 @@ def test_client_system_logs_and_audit(orchestrator_server, rest_base, clean_redi
     
     audit = client.get_audit_trail("signature_matching")
     assert isinstance(audit, str)
+
+def test_client_attaches_item_level_stamps(orchestrator_server, rest_base, clean_redis):
+    """The orchestrator stores stamps on the item, keyed by target_id. The
+    client must attach each to its target hypothesis, not look on the hypothesis."""
+    from xbin.sdk import Worker
+    cat, item = "function_boundary", "0x00402000"
+    producer = Worker(name="some_producer", category=cat, version="1.0")
+    assert producer.register() is True
+    producer.post_result(item, {"start": item, "size": 32}, 1.0)
+    producer.post_result(item, {"start": item, "size": 48}, 0.5)
+
+    client = libxbin.connect(rest_base)
+    hyps = client.get_blackboard(cat)[item].hypotheses
+    target, other = hyps[0], hyps[1]
+
+    verifier = Worker(name="some_verifier", category=cat, version="1.0", is_validator=True)
+    assert verifier.register() is True
+    assert verifier.submit_verification(target_id=target.id, verdict="PASS", item_key=item) is True
+
+    hyps = {h.id: h for h in client.get_blackboard(cat)[item].hypotheses}
+    assert [v.verifier_name for v in hyps[target.id].verifications] == ["some_verifier"]
+    assert hyps[target.id].validators == ["some_verifier"]
+    assert hyps[other.id].verifications == [] and hyps[other.id].validators == []
+
+    shown = client.get_display(cat, item)
+    assert isinstance(shown, libxbin.ItemDisplay)
+    assert shown.headline
+    top = next(h for h in shown.hypotheses if h.id == target.id)
+    assert ("size", "32") in top.details
+    assert [v.verifier_name for v in top.verifications] == ["some_verifier"]

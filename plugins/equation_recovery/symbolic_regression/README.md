@@ -7,7 +7,7 @@ practical one on large firmware.
 
 - **Base image:** `bind:latest` — see [`../../_bases/bind/`](../../_bases/bind/README.md)
 - **Tiers:** `heavy`
-- **Extra services:** ollama on `:11434`; **QEMU/FastDyn inside the base image**
+- **Extra services:** the fleet's shared LLM (declared via `[llm]`; started automatically); **QEMU/FastDyn inside the base image**
 - **`shm_size`:** `1g` — the system-mode guest backs its RAM with a 512M
   `/dev/shm` file, and Docker's 64M default is not enough
 

@@ -164,3 +164,61 @@ def test_session_clear(rest_base, clean_redis):
     assert requests.get(
         f"{rest_base}/api/v1/blackboard/signature_matching/results", timeout=10
     ).json() == {"results": {}}
+
+
+def _seed(backend, category, item, data, conf=1.0):
+    from xbin.sdk import Worker
+    w = Worker(name=backend, category=category, version="1.0")
+    assert w.register() is True
+    w.post_result(item, data, conf)
+    return w
+
+
+def test_display_uses_the_producers_declaration(rest_base, clean_redis):
+    """Headline, details and summary come from the producing plugin's
+    [display.<category>] manifest table, not from the core."""
+    cat, item = "signature_matching", "0x0000d000"
+    data = {"known_function": "memcpy", "confidence": 0.9,
+            "explanation": "## Summary of Functionality\nCopies n bytes.\n\n## Explanation\nMore."}
+    backend = next((m.get("name") for root in iter_plugin_dirs([PLUGINS])
+                    for m in [read_manifest(root)]
+                    if cat in (m.get("display") or {})), None)
+    if backend is None:
+        pytest.skip(f"no installed plugin declares [display.{cat}]")
+    _seed(backend, cat, item, data)
+
+    res = requests.get(f"{rest_base}/api/v1/blackboard/{cat}/results", timeout=10).json()
+    assert res["results"][item]["display_summary"] == "memcpy — Copies n bytes."
+
+    d = requests.get(f"{rest_base}/api/v1/blackboard/{cat}/{item}/display", timeout=10).json()
+    assert d["headline"] == "memcpy — Copies n bytes."
+    labels = [label for label, _text in d["hypotheses"][0]["details"]]
+    assert "known_function" not in labels and labels, "declared labels should replace raw field names"
+
+    # /summary falls back to the headline when the LLM endpoint is unreachable
+    # or answers; either way it returns text rather than failing.
+    s = requests.get(f"{rest_base}/api/v1/blackboard/{cat}/{item}/summary", timeout=60).json()
+    assert s["summary"]
+
+
+def test_display_without_a_declaration_is_schema_free(rest_base, clean_redis):
+    cat, item = "undeclared_category", "0x0000e000"
+    w = _seed("some_backend", cat, item, {"start": "0x0000e000", "size": 64})
+
+    res = requests.get(f"{rest_base}/api/v1/blackboard/{cat}/results", timeout=10).json()
+    assert res["results"][item]["display_summary"] == '{"start": "0x0000e000", "size": 64}'
+
+    hyp_id = res["results"][item]["hypotheses"][0]["id"]
+    from xbin.sdk import Worker
+    v = Worker(name="some_verifier", category=cat, version="1.0", is_validator=True)
+    assert v.register() is True
+    assert v.submit_verification(target_id=hyp_id, verdict="PASS", item_key=item) is True
+
+    d = requests.get(f"{rest_base}/api/v1/blackboard/{cat}/{item}/display", timeout=10).json()
+    h = d["hypotheses"][0]
+    assert h["details"] == [["start", "0x0000e000"], ["size", "64"]]
+    assert [s["verifier_name"] for s in h["verifications"]] == ["some_verifier"]
+
+    s = requests.get(f"{rest_base}/api/v1/blackboard/{cat}/{item}/summary", timeout=10).json()
+    assert s == {"summary": '{"start": "0x0000e000", "size": 64}'}     # no prompt -> no LLM call
+    assert requests.get(f"{rest_base}/api/v1/blackboard/{cat}/0xdead/display", timeout=10).status_code == 404

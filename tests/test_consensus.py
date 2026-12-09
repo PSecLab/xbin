@@ -9,6 +9,7 @@ Weights (main.py BACKEND_WEIGHTS): fid=1.0, ghidriff=0.95, bind_se=0.85,
 symbolic_regression=0.85, bind_arbiter=1.0, unknown=0.5. MARGIN_THRESHOLD=0.05.
 """
 import json
+import threading
 import time
 
 from xbin.sdk import Worker
@@ -150,3 +151,29 @@ def test_two_categories_isolated(clean_redis):
     assert len(sig["hypotheses"]) == 1 and len(eq["hypotheses"]) == 1
     assert sig["hypotheses"][0]["data"].get("known_function") == "sqrtf"
     assert eq["hypotheses"][0]["data"].get("recovered_expression") == "x*x"
+
+
+def test_concurrent_posts_to_one_item_are_not_lost(clean_redis):
+    """Writes to one item are a read-modify-write of a single JSON blob on a
+    threaded gRPC server. Unserialized, simultaneous posts each read the old
+    state and the last write drops the others' hypotheses."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    r = clean_redis
+    item = "0x00009000"
+    n = 24
+    workers = [_post(f"racer_{i}", SIG, None, None, None) for i in range(n)]
+    barrier = threading.Barrier(n)
+
+    def post(i):
+        barrier.wait()
+        workers[i].post_result(item, {"known_function": f"f{i}"}, 0.5 + i / 100)
+
+    with ThreadPoolExecutor(max_workers=n) as pool:
+        list(pool.map(post, range(n)))
+
+    st = _state(r, SIG, item)
+    assert st is not None
+    assert len(st["hypotheses"]) == n, f"lost {n - len(st['hypotheses'])} of {n} concurrent posts"
+    scores = [h["score"] for h in st["hypotheses"]]
+    assert scores == sorted(scores, reverse=True)

@@ -19,7 +19,22 @@ from .models import (
     CFGNode,
     CFGEdge,
     FunctionBoundary,
+    HypothesisDisplay,
+    ItemDisplay,
+    LLMStatus,
 )
+
+
+def _stamp(v: Dict[str, Any], default_target: str = "") -> VerificationStamp:
+    return VerificationStamp(
+        target_id=v.get("target_id", default_target),
+        verdict=v.get("verdict", "ABSTAIN"),
+        verifier_name=v.get("verifier_name", "unknown"),
+        verifier_version=v.get("verifier_version", "1.0"),
+        timestamp=v.get("timestamp", 0.0),
+        confidence=v.get("confidence"),
+        evidence=v.get("evidence"),
+    )
 
 
 class AnalysisJob:
@@ -67,7 +82,7 @@ class AnalysisJob:
         return self.client.get_function_boundaries()
 
     def get_summary(self, category: str, item_key: str) -> str:
-        """Fetch human-readable summary (Ollama-simplified or backend output) for an item."""
+        """Fetch human-readable summary (LLM-summarized or the declared headline) for an item."""
         return self.client.get_summary(category, item_key)
 
 
@@ -237,21 +252,14 @@ class XbinClient:
         parsed = {}
 
         for item_key, item_data in raw_results.items():
+            # Stamps are stored on the item, keyed by the hypothesis they target.
+            item_stamps = item_data.get("verifications", []) or []
             hypotheses = []
             for h in item_data.get("hypotheses", []):
-                verifications = []
-                for v in h.get("verifications", []):
-                    verifications.append(
-                        VerificationStamp(
-                            target_id=v.get("target_id", h.get("id", "")),
-                            verdict=v.get("verdict", "ABSTAIN"),
-                            verifier_name=v.get("verifier_name", "unknown"),
-                            verifier_version=v.get("verifier_version", "1.0"),
-                            timestamp=v.get("timestamp", 0.0),
-                            confidence=v.get("confidence"),
-                            evidence=v.get("evidence"),
-                        )
-                    )
+                hyp_id = h.get("id", "")
+                raw = [v for v in item_stamps if v.get("target_id") == hyp_id] + list(h.get("verifications", []))
+                verifications = [_stamp(v, hyp_id) for v in raw]
+                validators = h.get("validators") or [v.verifier_name for v in verifications if v.verdict == "PASS"]
                 hypotheses.append(
                     Hypothesis(
                         id=h.get("id", f"{h.get('backend')}-{item_key}"),
@@ -260,7 +268,7 @@ class XbinClient:
                         raw_conf=h.get("raw_conf", 1.0),
                         data=h.get("data", {}),
                         verifications=verifications,
-                        validators=h.get("validators", []),
+                        validators=validators,
                     )
                 )
 
@@ -327,6 +335,63 @@ class XbinClient:
         """Fetch human-readable summary for a blackboard item."""
         data = self._request("GET", f"/api/v1/blackboard/{category}/{item_key}/summary")
         return data.get("summary", "")
+
+    def get_display(self, category: str, item_key: str) -> ItemDisplay:
+        """Fetch an item rendered for people: its headline, and per hypothesis
+        the labelled fields its producer declared plus the stamps on it."""
+        data = self._request("GET", f"/api/v1/blackboard/{category}/{item_key}/display")
+        return ItemDisplay(
+            item_key=data.get("item_key", item_key),
+            category=data.get("category", category),
+            status=data.get("status"),
+            headline=data.get("headline", ""),
+            hypotheses=[
+                HypothesisDisplay(
+                    id=h.get("id", ""),
+                    backend=h.get("backend", "unknown"),
+                    score=h.get("score", 0.0),
+                    raw_conf=h.get("raw_conf", 1.0),
+                    details=[(label, text) for label, text in h.get("details", [])],
+                    producers=h.get("producers", []),
+                    verifications=[_stamp(v, h.get("id", "")) for v in h.get("verifications", [])],
+                )
+                for h in data.get("hypotheses", [])
+            ],
+        )
+
+    def llm_status(self) -> LLMStatus:
+        """State of the fleet's shared LLM: where it points, whether it answers,
+        queue depth and per-plugin usage."""
+        d = self._request("GET", "/api/v1/llm/status")
+        return LLMStatus(
+            upstream=d.get("upstream", ""), model=d.get("model", ""),
+            managed=bool(d.get("managed")), reachable=bool(d.get("reachable")),
+            max_concurrency=d.get("max_concurrency", 0), in_flight=d.get("in_flight", 0),
+            waiting=d.get("waiting", 0), autostart=bool(d.get("autostart", True)),
+            usage=d.get("usage", {}),
+        )
+
+    def llm(self, prompt: str, system: Optional[str] = None, max_tokens: int = 512,
+            temperature: float = 0.0, model: Optional[str] = None, timeout: float = 600) -> str:
+        """Ask the fleet's shared LLM through the orchestrator's gateway."""
+        messages = ([{"role": "system", "content": system}] if system else []) + \
+                   [{"role": "user", "content": prompt}]
+        body = {"messages": messages, "max_tokens": max_tokens, "temperature": temperature,
+                "stream": False}
+        if model:
+            body["model"] = model
+        try:
+            resp = requests.post(f"{self.url}/api/v1/llm/v1/chat/completions", json=body,
+                                 headers={"Authorization": "Bearer xbin-libxbin"}, timeout=timeout)
+        except requests.RequestException as e:
+            raise XbinConnectionError(f"LLM gateway unreachable at {self.url}: {e}") from e
+        if resp.status_code >= 400:
+            try:
+                detail = resp.json()["error"]["message"]
+            except Exception:
+                detail = resp.text[:300]
+            raise APIError(resp.status_code, f"LLM request failed: {detail}")
+        return resp.json()["choices"][0]["message"]["content"]
 
     def get_audit_trail(self, category: str) -> str:
         """Fetch audit trail log for a category blackboard."""

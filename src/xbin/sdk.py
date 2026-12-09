@@ -214,6 +214,67 @@ class Worker:
 
 _current_worker: Optional[Worker] = None
 
+
+# ---------------------------------------------------------------------------
+# The fleet's shared LLM. The orchestrator runs one OpenAI-compatible gateway
+# and sets XBIN_LLM_URL / XBIN_LLM_MODEL / XBIN_LLM_API_KEY in every worker, so
+# a plugin needs no endpoint, model or credential of its own.
+# ---------------------------------------------------------------------------
+
+class LLMError(RuntimeError):
+    """The shared LLM could not answer (gateway unreachable, upstream down,
+    timeout, malformed reply). Catch it: an LLM step should degrade, not crash
+    the worker's event loop."""
+
+
+def llm_config() -> Dict[str, str]:
+    """``{"url", "model", "api_key"}`` for plugins that use their own client
+    library (e.g. any OpenAI-compatible SDK: ``base_url=url, api_key=api_key``).
+    ``api_key`` is a caller tag for usage accounting, not a secret."""
+    orch = os.getenv("XBIN_ORCHESTRATOR", "localhost:50051").split(":")[0]
+    name = _current_worker.name if _current_worker else "script"
+    return {
+        "url": os.getenv("XBIN_LLM_URL") or f"http://{orch}:8000/api/v1/llm/v1",
+        "model": os.getenv("XBIN_LLM_MODEL") or "default",
+        "api_key": os.getenv("XBIN_LLM_API_KEY") or f"xbin-{name}",
+    }
+
+
+def llm(prompt: Optional[str] = None, *, system: Optional[str] = None,
+        messages: Optional[list] = None, model: Optional[str] = None,
+        max_tokens: int = 512, temperature: float = 0.0, timeout: float = 600,
+        **params) -> str:
+    """Ask the fleet's shared LLM and return the reply text.
+
+    Pass ``prompt`` (and optionally ``system``), or a full OpenAI-style
+    ``messages`` list. ``temperature`` defaults to 0 so the same input tends to
+    give the same hypothesis. Extra keyword arguments go into the request body.
+    Raises ``LLMError`` on any failure."""
+    if messages is None:
+        if prompt is None:
+            raise ValueError("llm() needs a prompt or messages")
+        messages = ([{"role": "system", "content": system}] if system else []) + \
+                   [{"role": "user", "content": prompt}]
+    cfg = llm_config()
+    body = {"model": model or cfg["model"], "messages": messages, "max_tokens": max_tokens,
+            "temperature": temperature, "stream": False, **params}
+    try:
+        resp = requests.post(f"{cfg['url']}/chat/completions", json=body, timeout=timeout,
+                             headers={"Authorization": f"Bearer {cfg['api_key']}"})
+    except requests.RequestException as e:
+        raise LLMError(f"LLM gateway unreachable at {cfg['url']}: {e}") from e
+    if resp.status_code >= 400:
+        try:
+            detail = resp.json()["error"]["message"]
+        except Exception:
+            detail = resp.text[:300]
+        raise LLMError(f"LLM request failed ({resp.status_code}): {detail}")
+    try:
+        return resp.json()["choices"][0]["message"]["content"]
+    except Exception as e:
+        raise LLMError(f"malformed LLM reply: {resp.text[:300]}") from e
+
+
 def plugin(name: str, category: str, version: str = "1.0", is_validator: bool = False, is_ranker: bool = False,
            display_name: str = "", description: str = ""):
     global _current_worker

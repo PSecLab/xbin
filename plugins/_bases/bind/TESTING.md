@@ -12,8 +12,8 @@ driver derives from them.
 
 | Tier | Plugins | Question answered | Extra deps | Speed |
 |---|---|---|---|---|
-| `smoke` | `fid`, `ghidriff` | signature_matching | none (no ollama/QEMU) | minutes |
-| `full`  | + `bind_se`, `bind_arbiter` | + equation_recovery | ollama (`qwen2.5-coder:7b`) | up to ~2h (angr) |
+| `smoke` | `fid`, `ghidriff` | signature_matching | none (no LLM/QEMU) | minutes |
+| `full`  | + `bind_se`, `bind_arbiter` | + equation_recovery | the shared LLM (started automatically) | up to ~2h (angr) |
 | `heavy` | + `symbolic_regression` | + PySR formulas | **QEMU/FastDyn in `bind:latest`** | hours |
 
 `pysindy` is deliberately in no tier: it needs a non-stripped Cortex-M ELF, and
@@ -60,14 +60,13 @@ remediation when it fails.
 | `bind:latest` present | all tiers | `plugins/_bases/bind/rebuild.sh` |
 | `bind_helpers` in the base (`/opt/xbin_bind`) | all tiers | `plugins/_bases/bind/build.sh --helpers-only` |
 | QEMU + FastDyn inside the image | `heavy` | `plugins/_bases/bind/rebuild.sh` |
-| ollama on `:11434` with `qwen2.5-coder:7b` | `full`, `heavy` | `ollama serve && ollama pull qwen2.5-coder:7b` |
 | test firmware staged | (warning only) | `plugins/_bases/bind/stage.sh` |
 
 ## Running
 
 ```bash
 make e2e TIER=smoke
-make e2e TIER=full            # needs ollama
+make e2e TIER=full            # the shared LLM comes up on its own (first run downloads the model)
 make e2e TIER=heavy           # needs QEMU in bind:latest
 ```
 

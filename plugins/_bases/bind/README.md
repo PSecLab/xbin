@@ -77,8 +77,8 @@ never push it.
 
 > **Do not** use the submodule's `docker/build_docker.sh`: it is stale (it
 > references a non-existent `Dockerfile.bind` and reads a `gemini.key`).
-> `build.sh` uses the real `Dockerfile` and passes no Gemini key — xbin drives a
-> local ollama for every LLM step.
+> `build.sh` uses the real `Dockerfile` and passes no Gemini key — every LLM
+> step goes to the fleet's shared LLM.
 
 ## `bind_helpers.py`
 
@@ -125,7 +125,7 @@ every existing clone until it re-inits. Ownership is documented here instead.
 
 Note: the submodule's `docker/run_bind_integration.sh` hardcodes a
 `GEMINI_API_KEY` default and `build_docker.sh` reads a `gemini.key`. xbin uses
-ollama and never propagates either, but that key should be rotated upstream.
+its shared LLM gateway and never propagates either, but that key should be rotated upstream.
 
 Editing files under `submodules/Morpheus/` creates a local submodule diff that a
 later `git submodule update` may reset. Track intended Morpheus changes upstream
@@ -133,9 +133,12 @@ later `git submodule update` may reset. Track intended Morpheus changes upstream
 
 ## Runtime requirements
 
-- **ollama** on `:11434` with `qwen2.5-coder:7b`, for `bind_se`/`symbolic_regression`
-  explanations and the arbiter. Workers run with `--network host`, so they reach
-  a host ollama at `http://127.0.0.1:11434/v1`.
+- **The fleet's shared LLM**, for `bind_se`/`symbolic_regression` explanations
+  and the arbiter. Nothing to set up: those plugins declare `[llm]`, so the
+  orchestrator brings it up when they start, and their manifests map the
+  gateway onto the `END_POINT_URL` / `END_POINT_MODEL` / `END_POINT_APIKEY`
+  variables Morpheus reads. See
+  [`docs/sdk_reference.md`](../../../docs/sdk_reference.md#-using-an-llm).
 - **QEMU/FastDyn inside the image**, for `symbolic_regression`'s dynamic run.
   `./rebuild.sh` verifies it landed.
 - The stack is tuned for **ARM Cortex-M firmware** (`ARM:LE:32:Cortex`, VTOR load

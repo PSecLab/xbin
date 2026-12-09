@@ -66,7 +66,25 @@ e2e_timeout = 1800       # this plugin's contribution to the tier's timeout
 [[mounts]]               # host cache dir -> container path, survives restarts
 cache  = "job_outputs"   # a plain name; becomes <CACHE_DIR>/job_outputs
 target = "/opt/mytool/job_outputs"
+
+[llm]                          # you use the fleet's shared LLM -- never ship an endpoint
+
+[display.signature_matching]   # how your results read; one table per category you post to
+headline = ["{name} — {notes|section:Summary}", "{name}"]
+prompt   = ["In one sentence, describe what the function '{name}' does."]
+details  = [{ field = "name", label = "Identity" }, "notes"]
 ```
+
+**Need an LLM?** Declare `[llm]` and call `xbin.llm(prompt)`, catching
+`xbin.LLMError`. Do not install a model server, hard-code an endpoint or model,
+or bake a key into your image: the orchestrator runs one gateway for the fleet
+and brings it up when you start. If your tool reads its own variables, map them
+with `[llm] env = { url = "...", model = "...", api_key = "..." }`. See
+[`docs/sdk_reference.md`](../docs/sdk_reference.md#-using-an-llm).
+
+Without `[display.<category>]` your results show as a JSON preview. The core
+never learns your `result_data` field names any other way -- see
+[`docs/sdk_reference.md`](../docs/sdk_reference.md#presenting-results-displaycategory).
 
 Read by [`src/xbin_orchestrator/plugin_manifest.py`](../src/xbin_orchestrator/plugin_manifest.py).
 

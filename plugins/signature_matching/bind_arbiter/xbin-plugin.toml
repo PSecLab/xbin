@@ -5,3 +5,8 @@ category = "signature_matching"
 weight   = 1.0
 tiers    = ["full", "heavy"]
 e2e_timeout = 1800
+
+# The fleet's shared LLM, configured (and when required, started) by the orchestrator.
+# Morpheus reads its endpoint from END_POINT_*, so map the gateway onto those.
+[llm]
+env = { url = "END_POINT_URL", model = "END_POINT_MODEL", api_key = "END_POINT_APIKEY" }

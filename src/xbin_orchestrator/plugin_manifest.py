@@ -23,11 +23,25 @@ Example::
     cache  = "job_outputs"
     target = "/opt/mytool/job_outputs"
 
+    [llm]                       # uses the fleet's shared LLM
+    env = { url = "MYTOOL_LLM_URL", model = "MYTOOL_LLM_MODEL" }
+
+    [display.signature_matching]
+    headline = ["{name} — {notes|section:Summary}", "{name}"]
+    prompt   = ["Describe what the function '{name}' does in one sentence."]
+    details  = [{ field = "name", label = "Identity" }, "notes"]
+
 ``mounts[].cache`` names a subdirectory of the orchestrator's ``CACHE_DIR``
 (created world-writable on demand); ``target`` is the absolute path it appears
 at inside the worker container. This is how a plugin family that needs state to
 survive a container restart asks for it, without the core knowing what that
 state is.
+
+``[display.<category>]`` says how results posted to ``<category>`` read on the
+dashboard, the REST API and ``libxbin`` -- the core knows no category's
+``result_data`` schema, so without it a result shows as a JSON preview. Keyed by
+category because one plugin may post to several. See ``display.py`` for the
+template syntax and how competing declarations are chosen.
 """
 import os
 import re
@@ -128,6 +142,102 @@ def iter_plugin_dirs(plugin_dirs, explicit_plugins=()):
             yield root
 
 
+def _backend_name(root, manifest, fallback_names):
+    return str(manifest.get("name") or (fallback_names or {}).get(root) or os.path.basename(root))
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _display_rule(entry):
+    """A headline/prompt rule: a template string, or a table with ``template``
+    and optional ``requires`` (fields that must be non-empty for it to apply)."""
+    if isinstance(entry, str):
+        return {"template": entry, "requires": []} if entry.strip() else None
+    if isinstance(entry, dict) and isinstance(entry.get("template"), str) and entry["template"].strip():
+        requires = entry.get("requires") or []
+        if isinstance(requires, str):
+            requires = [requires]
+        return {"template": entry["template"], "requires": [str(f) for f in requires if f]}
+    return None
+
+
+def manifest_display(manifest):
+    """Per-category presentation declared under ``[display.<category>]``.
+
+    Returns ``{category: {"headline": [rule], "prompt": [rule],
+    "details": [(field, label)]}}``, each key present only when declared. A
+    rule is ``{"template": str, "requires": [field, ...]}``. Malformed entries
+    are dropped rather than raised, like every other manifest field."""
+    section = manifest.get("display")
+    if not isinstance(section, dict):
+        return {}
+    out = {}
+    for category, spec in section.items():
+        if not isinstance(spec, dict):
+            continue
+        parsed = {}
+        for key in ("headline", "prompt"):
+            rules = [r for r in (_display_rule(e) for e in _as_list(spec.get(key))) if r]
+            if rules:
+                parsed[key] = rules
+        details = []
+        for entry in _as_list(spec.get("details")):
+            if isinstance(entry, str) and entry:
+                details.append((entry, entry))
+            elif isinstance(entry, dict) and isinstance(entry.get("field"), str) and entry["field"]:
+                details.append((entry["field"], str(entry.get("label") or entry["field"])))
+        if details:
+            parsed["details"] = details
+        if parsed:
+            out[str(category)] = parsed
+    return out
+
+
+LLM_ENV_KEYS = ("url", "model", "api_key")
+_ENV_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def manifest_llm(manifest):
+    """The plugin's use of the fleet's shared LLM, or ``None`` if it declares none.
+
+    ``llm = true`` or an ``[llm]`` table opts in. ``required`` (default true)
+    means starting the plugin brings the shared LLM up first; ``false`` only
+    wires the endpoint in. ``env`` maps the gateway's ``url`` / ``model`` /
+    ``api_key`` onto environment variable names the plugin's tool already
+    reads. Returns ``{"required": bool, "env": {key: VAR}}``; bad entries are
+    dropped."""
+    section = manifest.get("llm")
+    if section is True:
+        return {"required": True, "env": {}}
+    if not isinstance(section, dict):
+        return None
+    env = {}
+    raw_env = section.get("env")
+    if isinstance(raw_env, dict):
+        for key, var in raw_env.items():
+            if key in LLM_ENV_KEYS and isinstance(var, str) and _ENV_NAME.match(var):
+                env[key] = var
+    return {"required": section.get("required", True) is not False, "env": env}
+
+
+def collect_display_specs(plugin_dirs, explicit_plugins=(), fallback_names=None):
+    """``category -> [(backend_name, spec), ...]`` from every manifest, in
+    discovery order. ``spec`` is one entry of ``manifest_display``."""
+    specs = {}
+    for root in iter_plugin_dirs(plugin_dirs, explicit_plugins):
+        manifest = read_manifest(root)
+        if not manifest:
+            continue
+        name = _backend_name(root, manifest, fallback_names)
+        for category, spec in manifest_display(manifest).items():
+            specs.setdefault(category, []).append((name, spec))
+    return specs
+
+
 def collect_backend_weights(plugin_dirs, explicit_plugins=(), fallback_names=None):
     """Build the ``backend_name -> weight`` map from on-disk manifests.
 
@@ -142,6 +252,5 @@ def collect_backend_weights(plugin_dirs, explicit_plugins=(), fallback_names=Non
         weight = manifest_weight(manifest)
         if weight is None:
             continue
-        name = manifest.get("name") or (fallback_names or {}).get(root) or os.path.basename(root)
-        weights[str(name)] = weight
+        weights[_backend_name(root, manifest, fallback_names)] = weight
     return weights

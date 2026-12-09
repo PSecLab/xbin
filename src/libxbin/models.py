@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import List, Dict, Any, Optional, Set
+from typing import List, Dict, Any, Optional, Set, Tuple
 
 @dataclass
 class PluginInfo:
@@ -37,7 +37,10 @@ class Hypothesis:
     score: float
     raw_conf: float
     data: Dict[str, Any]
+    # Stamps targeting this hypothesis. The orchestrator stores stamps on the
+    # item, keyed by target_id; the client attaches each to its target.
     verifications: List[VerificationStamp] = field(default_factory=list)
+    # Names of the verifiers that stamped this hypothesis PASS.
     validators: List[str] = field(default_factory=list)
 
 @dataclass
@@ -47,6 +50,43 @@ class BlackboardItem:
     hypotheses: List[Hypothesis]
     top_hypothesis: Optional[Hypothesis] = None
     display_summary: Optional[str] = None
+
+@dataclass
+class HypothesisDisplay:
+    """One hypothesis as the details view shows it: ``details`` is a list of
+    ``(label, text)`` pairs chosen by the producing plugin's
+    ``[display.<category>]`` declaration (every non-empty field when it
+    declares none)."""
+    id: str
+    backend: str
+    score: float
+    raw_conf: float
+    details: List[Tuple[str, str]] = field(default_factory=list)
+    producers: List[str] = field(default_factory=list)
+    verifications: List[VerificationStamp] = field(default_factory=list)
+
+@dataclass
+class ItemDisplay:
+    """Human-readable rendering of one blackboard item (``/display``)."""
+    item_key: str
+    category: str
+    status: Optional[str]
+    headline: str
+    hypotheses: List[HypothesisDisplay] = field(default_factory=list)
+
+@dataclass
+class LLMStatus:
+    """The fleet's shared LLM gateway (``/api/v1/llm/status``)."""
+    upstream: str
+    model: str
+    managed: bool
+    reachable: bool
+    max_concurrency: int
+    in_flight: int = 0
+    waiting: int = 0
+    autostart: bool = True
+    # caller -> {"requests", "errors", "prompt_tokens", "completion_tokens"}
+    usage: Dict[str, Dict[str, int]] = field(default_factory=dict)
 
 @dataclass
 class CFGNode:

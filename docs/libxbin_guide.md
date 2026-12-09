@@ -107,7 +107,10 @@ client.bulk_start("function_boundary")
 | `client.get_blackboard(category)` | Returns a dictionary of `BlackboardItem` objects for a category |
 | `client.get_cfg(item_key)` | Returns `ConsensusCFG` with nodes & edges |
 | `client.get_function_boundaries()` | Returns a list of sorted `FunctionBoundary` objects |
-| `client.get_summary(category, item_key)` | Returns human-readable Ollama summary |
+| `client.get_summary(category, item_key)` | Returns a human-readable summary: the LLM's answer to the producer's declared prompt, else its declared headline |
+| `client.get_display(category, item_key)` | Returns an `ItemDisplay`: the headline, and per hypothesis the labelled fields its producer declared plus the stamps on it |
+| `client.llm(prompt, system=None, ...)` | Asks the fleet's shared LLM through the orchestrator's gateway |
+| `client.llm_status()` | Returns `LLMStatus`: upstream, model, whether it answers, queue depth, per-plugin usage |
 | `client.get_audit_trail(category)` | Returns raw audit trail logs for a category |
 | `client.get_system_logs()` | Returns orchestrator system logs |
 | `client.clear_session()` | Flushes blackboard data and resets session |

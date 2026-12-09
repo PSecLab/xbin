@@ -22,6 +22,7 @@ Traditional binary analysis tools are often isolated silos. **xbin** changes thi
 - **Reactive SDK**: A class-based Python SDK that abstracts away all gRPC/Docker boilerplate.
 - **Dynamic Orchestration**: The orchestrator manages its own Redis and sibling plugin containers.
 - **Health Monitoring**: Real-time heartbeats and visual "pulse" animations on the dashboard.
+- **Shared LLM, zero setup**: one OpenAI-compatible gateway for the whole fleet. A plugin declares `[llm]` and calls `xbin.llm(prompt)`; the orchestrator starts a local model server (or points at yours) and queues requests. See [Using an LLM](docs/sdk_reference.md#-using-an-llm).
 
 ## 🛠️ Installation
 

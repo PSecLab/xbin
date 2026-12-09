@@ -1,5 +1,5 @@
-import os
-import time
+from collections import Counter
+
 import xbin
 
 @xbin.plugin(
@@ -21,22 +21,26 @@ class BoundaryRanker:
         if not top_hypothesis:
             return
 
-        verifications = top_hypothesis.get('verifications', [])
-        pass_stamps = [v for v in verifications if v.get('verdict') == 'PASS']
-        v_count = len(pass_stamps)
-        raw_conf = top_hypothesis.get('raw_conf', 1.0)
-        
-        new_score = raw_conf + (v_count * 0.5)
-        if v_count >= 2:
-            new_score += 1.0
-            
-        if abs(new_score - top_hypothesis.get('score', 0)) > 0.01:
-            print(f"[RANKER] Judging {item_key}: {v_count} verifications -> New Score: {new_score}")
-            xbin.update_rank(
-                item_key=item_key, 
-                target_id=top_hypothesis['id'], 
-                new_score=new_score
-            )
+        # Stamps are stored on the item (`verifications`, keyed by `target_id`),
+        # not on the hypotheses the event carries, so read the item itself.
+        item = xbin.get_analysis(category, item_key)
+        if not isinstance(item, dict):
+            return
+        pass_counts = Counter(v.get("target_id") for v in item.get("verifications", [])
+                              if v.get("verdict") == "PASS")
+
+        for hyp in item.get("hypotheses", []):
+            v_count = pass_counts.get(hyp.get("id"), 0)
+            # Nothing verified: leave the producer's weighted score alone rather
+            # than overwriting it with the bare raw confidence.
+            if not v_count:
+                continue
+            new_score = hyp.get("raw_conf", 1.0) + v_count * 0.5
+            if v_count >= 2:
+                new_score += 1.0
+            if abs(new_score - hyp.get("score", 0)) > 0.01:
+                print(f"[RANKER] Judging {item_key}/{hyp['id']}: {v_count} PASS stamps -> New Score: {new_score}")
+                xbin.update_rank(item_key=item_key, target_id=hyp["id"], new_score=new_score)
 
 if __name__ == "__main__":
     xbin.start_worker()

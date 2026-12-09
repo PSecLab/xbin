@@ -5,21 +5,19 @@ carrying the shared helpers -- so this module imports nothing from the core and
 can be moved out-of-tree with the rest of the bundle.
 
 These are the prerequisites the BIND plugin family adds on top of a generic xbin
-deployment: the heavy `bind:latest` base, the QEMU/FastDyn stack inside it, the
-local LLM the semantic tools and the arbiter call, and the test firmware.
+deployment: the heavy `bind:latest` base, the QEMU/FastDyn stack inside it, and
+the test firmware. The LLM the semantic tools and the arbiter call is the
+fleet's shared one, which the core checks (and starts) for every plugin that
+declares `[llm]` in its manifest.
 
 Each check carries its own remediation string, so the pointer to ./rebuild.sh
 lives next to rebuild.sh instead of in the core preflight runner.
 """
-import json
 import os
-import urllib.request
 
 BIND_IMAGE = os.environ.get("BIND_IMAGE", "bind:latest")
 QEMU_BIN = "/home/bind/Morpheus/qemu/build/qemu-system-arm"
 FASTDYN_SO = "/home/bind/Morpheus/qemu/build/tests/tcg/plugins/libvirtual.so"
-OLLAMA_URL = os.environ.get("OLLAMA_TAGS_URL", "http://127.0.0.1:11434/api/tags")
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5-coder:7b")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -29,9 +27,8 @@ DEFAULT_BINARY = os.environ.get(
 )
 
 # Tiers this bundle knows how to reason about. `heavy` is the only one that
-# needs the emulator; `full` and above need the LLM.
+# needs the emulator.
 _QEMU_TIERS = ("heavy",)
-_OLLAMA_TIERS = ("full", "heavy")
 
 _REBUILD = "plugins/_bases/bind/rebuild.sh"
 
@@ -75,20 +72,6 @@ def _check_bind_helpers(ctx):
                      else "missing -> plugins/_bases/bind/build.sh --helpers-only")
 
 
-def _check_ollama(ctx, tier):
-    required = tier in _OLLAMA_TIERS
-    try:
-        with urllib.request.urlopen(OLLAMA_URL, timeout=3) as resp:
-            data = json.loads(resp.read().decode())
-        models = [m.get("name", "") for m in data.get("models", [])]
-        ok = any(OLLAMA_MODEL in m for m in models)
-        return ctx.Check("ollama + model", ctx.PASS if ok else (ctx.FAIL if required else ctx.WARN),
-                         f"{OLLAMA_MODEL} present" if ok else f"model missing (have: {models})",
-                         required=required)
-    except Exception as e:
-        return ctx.Check("ollama + model", ctx.FAIL if required else ctx.WARN,
-                         f"unreachable ({e}); the smoke tier does not need it", required=required)
-
 
 def _check_test_binary(ctx):
     ok = os.path.exists(DEFAULT_BINARY)
@@ -116,7 +99,6 @@ def checks(tier, ctx):
         _check_bind_image(ctx),
         _check_bind_helpers(ctx),
         _check_qemu_in_base(ctx, tier),
-        _check_ollama(ctx, tier),
         _check_test_binary(ctx),
         _check_outdated_instance(ctx),
     ]

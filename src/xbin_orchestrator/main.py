@@ -7,6 +7,7 @@ import time
 import subprocess
 import shutil
 import hashlib
+import importlib.util
 import sys
 import tempfile
 import uuid
@@ -33,11 +34,15 @@ except (ImportError, ValueError):
     from . import orchestrator_pb2_grpc
 
 try:
-    from plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, manifest_mounts,
-                                 manifest_shm_size, read_manifest)
+    from plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, collect_display_specs,
+                                 manifest_llm, manifest_mounts, manifest_shm_size, read_manifest)
+    import display
+    import llm
 except ImportError:
-    from .plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, manifest_mounts,
-                                  manifest_shm_size, read_manifest)
+    from .plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, collect_display_specs,
+                                  manifest_llm, manifest_mounts, manifest_shm_size, read_manifest)
+    from . import display
+    from . import llm
 
 # ==========================================
 # CONFIGURATION
@@ -45,11 +50,10 @@ except ImportError:
 REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
 GRPC_PORT = "[::]:50051"
 REST_PORT = 8000
-# Local ollama endpoint used to turn raw results (SMT2 expressions / matched
-# function names) into a readable one-liner for the dashboard. Same model the
-# workers/arbiter use. Reached over --network host at 127.0.0.1.
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434/v1/chat/completions")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5-coder:7b")
+# The fleet's shared LLM (see llm.py): one OpenAI-compatible gateway every
+# worker -- and the /summary route -- talks to, configured by XBIN_LLM_*.
+LLM_CONFIG = llm.load_config()
+LLM_GATEWAY = llm.Gateway(LLM_CONFIG)
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 DEFAULT_PLUGINS_DIR = os.getenv("XBIN_PLUGINS_DIR") or os.path.join(_REPO_ROOT, "plugins")
 PLUGIN_DIRS = [DEFAULT_PLUGINS_DIR]
@@ -64,7 +68,7 @@ CACHE_DIR = os.getenv("XBIN_CACHE_DIR") or os.path.join(_REPO_ROOT, "cache")
 # _build_plugin_image, a plugin's per-run config temps, etc.) at a repo-local scratch
 # dir so a build or run can never fill root. Container-internal scratch already
 # lands on evaldisk via Docker's data-root. Override with XBIN_TMPDIR if desired.
-SCRATCH_DIR = os.getenv("XBIN_TMPDIR") or os.path.abspath(".xbin_scratch")
+SCRATCH_DIR = os.getenv("XBIN_TMPDIR") or os.path.join(_REPO_ROOT, ".xbin_scratch")
 try:
     os.makedirs(SCRATCH_DIR, exist_ok=True)
     os.environ["TMPDIR"] = os.environ["TMP"] = os.environ["TEMP"] = SCRATCH_DIR
@@ -102,15 +106,53 @@ def _operator_weight_overrides():
     except Exception:
         return {}
 
+# category -> [(backend, presentation declaration)], from every manifest's
+# [display.<category>] tables. Rebuilt alongside BACKEND_WEIGHTS.
+DISPLAY_SPECS = {}
+
 def refresh_backend_weights(fallback_names=None):
-    """Rebuild BACKEND_WEIGHTS from on-disk plugin manifests, in place."""
+    """Rebuild BACKEND_WEIGHTS (and DISPLAY_SPECS) from on-disk plugin manifests, in place."""
     weights = collect_backend_weights(PLUGIN_DIRS, EXPLICIT_PLUGINS, fallback_names)
     weights.update(_operator_weight_overrides())
     BACKEND_WEIGHTS.clear()
     BACKEND_WEIGHTS.update(weights)
+    specs = collect_display_specs(PLUGIN_DIRS, EXPLICIT_PLUGINS, fallback_names)
+    DISPLAY_SPECS.clear()
+    DISPLAY_SPECS.update(specs)
     return BACKEND_WEIGHTS
 
 MARGIN_THRESHOLD = 0.05
+
+def _consensus_status(hypotheses):
+    """CONFLICTED when the top two hypotheses differ in data and their score gap
+    is within MARGIN_THRESHOLD; otherwise RESOLVED. Expects score-descending order."""
+    if len(hypotheses) > 1:
+        top, runner_up = hypotheses[0], hypotheses[1]
+        if top["data"] != runner_up["data"] and (top["score"] - runner_up["score"]) <= MARGIN_THRESHOLD:
+            return "CONFLICTED"
+    return "RESOLVED"
+
+# Every blackboard write (PostResult / SubmitVerification / UpdateRank) is a
+# read-modify-write of one JSON blob, and the gRPC server runs handlers on a
+# thread pool. Without serialization two workers posting to the same item at
+# once both read the old state and the second write silently drops the first's
+# hypothesis. One lock per item key keeps writes to different items concurrent.
+# The orchestrator is the blackboard's only writer and refuses to start beside
+# another instance (see main()), so an in-process lock is sufficient.
+_item_locks = {}
+_item_locks_guard = threading.Lock()
+
+def _item_lock(bb_key):
+    with _item_locks_guard:
+        lock = _item_locks.get(bb_key)
+        if lock is None:
+            lock = _item_locks[bb_key] = threading.Lock()
+        return lock
+
+def _result_preview(data, limit=60):
+    """Short, schema-agnostic rendering of a result payload for the system log."""
+    text = data if isinstance(data, str) else json.dumps(data, sort_keys=True)
+    return text if len(text) <= limit else text[:limit - 1] + "…"
 
 r = redis.Redis(host=REDIS_HOST, port=6379, decode_responses=True)
 
@@ -178,6 +220,7 @@ def cleanup_stale_plugins():
 # MULTI-ANALYSIS BLACKBOARD API
 # ==========================================
 app = FastAPI(title="xbin Multi-Analysis Orchestrator", version="1.8.0")
+app.include_router(LLM_GATEWAY.router)
 
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
@@ -589,6 +632,14 @@ def bg_start_plugin(name: str, category: str):
         set_plugin_state(name, category, "STARTING")
         subprocess.run(["docker", "rm", "-f", container_name], capture_output=True)
         manifest = read_manifest(p_path)
+        llm_decl = manifest_llm(manifest)
+        # A plugin that needs the shared LLM gets it brought up first (a no-op
+        # when it is already serving). Failure is logged, not fatal: the plugin
+        # still runs, and its LLM calls get a clear error from the gateway.
+        if llm_decl and llm_decl["required"]:
+            sys_log(f"Preparing the shared LLM for {category}/{name} ...")
+            ok, detail = llm.ensure(LLM_CONFIG, CACHE_DIR, log=sys_log)
+            sys_log(f"LLM {'ready' if ok else 'NOT ready'} for {category}/{name}: {detail}")
         abs_uploads = os.path.abspath(UPLOAD_DIR)
         # --shm-size: Docker's 64M default is too small for workers that boot an
         # emulator (a system-mode guest backs its RAM with a /dev/shm file). The
@@ -605,6 +656,10 @@ def bg_start_plugin(name: str, category: str):
             run_cmd += ["-v", f"{os.path.abspath(host_path)}:{container_path}"]
         run_cmd += ["-e", "XBIN_ORCHESTRATOR=localhost:50051", "-e", "REDIS_HOST=localhost",
                     "-e", "PYTHONUNBUFFERED=1"]
+        # Every worker can reach the shared LLM gateway; a plugin that declares
+        # [llm] env also gets it under the variable names its tool reads.
+        for var, value in llm.worker_env(LLM_CONFIG, name, llm_decl, REST_PORT).items():
+            run_cmd += ["-e", f"{var}={value}"]
         # Forward opt-in worker tunables (declared by the operator) when set.
         for _var in WORKER_ENV_PASSTHROUGH:
             _val = os.environ.get(_var)
@@ -615,6 +670,38 @@ def bg_start_plugin(name: str, category: str):
     except Exception as e:
         sys_log(f"Fail {name}: {e}"); set_plugin_state(name, category, "ERROR", error=str(e))
 
+# The packages a plugin build context receives under src/. Located from where
+# they are actually imported -- never relative to the working directory, which
+# made the injection silently vanish whenever the orchestrator was launched from
+# anywhere but the repo root.
+_SDK_PACKAGES = ("xbin", "xbin_orchestrator", "libxbin")
+
+def _package_dir(pkg):
+    spec = importlib.util.find_spec(pkg)
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return list(spec.submodule_search_locations)[0]
+
+def _stage_sdk(build_dir):
+    """Copy the SDK into ``build_dir/src`` (plus pyproject.toml/README.md, which
+    plugins that `pip install .` need) so plugin Dockerfiles can `COPY src`."""
+    src_dir = os.path.join(build_dir, "src")
+    os.makedirs(src_dir, exist_ok=True)
+    ignore = shutil.ignore_patterns("__pycache__", "*.pyc")
+    for pkg in _SDK_PACKAGES:
+        pkg_dir = _package_dir(pkg)
+        if not pkg_dir:
+            raise Exception(f"Cannot inject the SDK into the plugin build: package '{pkg}' is not importable")
+        shutil.copytree(pkg_dir, os.path.join(src_dir, pkg), ignore=ignore, dirs_exist_ok=True)
+    # Only a source checkout has these; an installed (non-editable) orchestrator
+    # can still build plugins that put src/ on PYTHONPATH instead of installing it.
+    for f in ("pyproject.toml", "README.md"):
+        path = os.path.join(_REPO_ROOT, f)
+        if os.path.exists(path):
+            shutil.copy(path, build_dir)
+        else:
+            sys_log(f"Warning: {f} not found at {_REPO_ROOT}; plugins that `pip install .` the SDK will fail to build")
+
 def _build_plugin_image(name: str, category: str, image_name: str, p_path: str, p_context: str):
         # Stage the plugin directory and inject the xbin SDK into the build context.
         if p_context != ".":
@@ -624,13 +711,8 @@ def _build_plugin_image(name: str, category: str, image_name: str, p_path: str, 
                 shutil.copytree(p_context, tmp_dir, dirs_exist_ok=True)
                 
                 # Inject the SDK from the current xbin project
-                sdk_src = os.path.abspath("src")
-                if os.path.exists(sdk_src):
-                    shutil.copytree(sdk_src, os.path.join(tmp_dir, "src"), dirs_exist_ok=True)
-                for f in ["pyproject.toml", "README.md"]:
-                    if os.path.exists(f):
-                        shutil.copy(f, tmp_dir)
-                
+                _stage_sdk(tmp_dir)
+
                 # Build from the temp directory
                 dockerfile_path = os.path.join(tmp_dir, "Dockerfile")
                 if not os.path.exists(dockerfile_path):
@@ -666,72 +748,20 @@ def get_blackboard_audit(analysis_type: str):
     cat = analysis_type.strip(); audit_key = f"xbin:bb_logs:{cat}"; logs = r.lrange(audit_key, 0, -1)
     return {"logs": "\n".join(logs) if logs else "No history recorded yet."}
 
-def _summary_from_explanation(data):
-    """Pull a clean one-line summary out of a worker's ollama `explanation`.
-
-    A worker that runs its result through an LLM stores a markdown
-    `explanation` beginning with a "Summary of Functionality" section. Reuse
-    that when present (no new LLM call) so the results table shows readable text
-    instead of a raw expression. Falls back to the identity/first line.
-    """
-    if not isinstance(data, dict):
-        return str(data)[:200] if data is not None else ""
-    exp = data.get("explanation") or ""
-    if exp:
-        lines = [ln.strip() for ln in exp.replace("\r", "").split("\n")]
-        def _is_header(l):
-            s = l.lstrip("#* ").rstrip(":*# ").lower()
-            return l.startswith("#") or (l.startswith("**") and l.rstrip().endswith(("**", ":", "  "))) or s in (
-                "summary of functionality", "matched known function", "explanation",
-                "recovered expression", "rewritten expression", "recovered smt2")
-        # collect the block right after the "Summary of Functionality" header
-        collected, capturing = [], False
-        for ln in lines:
-            low = ln.lstrip("#* ").rstrip(":*# ").lower()
-            if "summary of functionality" in low:
-                capturing = True; continue
-            if capturing:
-                if not ln:
-                    if collected: break
-                    continue
-                if _is_header(ln):
-                    break
-                collected.append(ln.lstrip("-* ").strip())
-        text = " ".join(collected).strip()
-        if not text:  # header not found: first meaningful non-header line
-            for ln in lines:
-                if ln and not _is_header(ln):
-                    text = ln.lstrip("-* ").strip(); break
-        text = text.replace("**", "").strip()
-        if text:
-            if data.get("known_function"):
-                return f"{data['known_function']} — {text}"
-            return text
-    if data.get("known_function"):
-        return data["known_function"]
-    if data.get("recovered_expression"):
-        return "symbolic expression (open Details for the simplified form)"
-    return (json.dumps(data)[:80] + "…") if data else ""
-
-def _ollama_chat(prompt, max_tokens=200, timeout=45):
-    resp = requests.post(OLLAMA_URL, json={
-        "model": OLLAMA_MODEL,
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": max_tokens, "temperature": 0.1, "stream": False,
-    }, timeout=timeout)
-    resp.raise_for_status()
-    return resp.json()["choices"][0]["message"]["content"].strip()
+def _display_spec(cat, hyp):
+    return display.resolve(DISPLAY_SPECS, cat, hyp.get("backend"))
 
 @app.get("/api/v1/blackboard/{analysis_type}/results")
 def get_analysis_results(analysis_type: str):
-    keys = r.keys(f"xbin:bb:{analysis_type.strip()}:*")
+    cat = analysis_type.strip()
+    keys = r.keys(f"xbin:bb:{cat}:*")
     results = {}
     for k in keys:
         item = json.loads(r.get(k))
         hyps = item.get("hypotheses") or []
-        # Attach a readable one-liner (reuses the worker's ollama explanation, no
-        # new LLM call) so the table never shows raw SMT2.
-        item["display_summary"] = _summary_from_explanation(hyps[0].get("data")) if hyps else ""
+        # A readable one-liner from the producing plugin's declared headline (no
+        # LLM call), so the table never has to show a raw payload.
+        item["display_summary"] = display.headline(_display_spec(cat, hyps[0]), hyps[0].get("data")) if hyps else ""
         results[k.split(":")[-1]] = item
     return {"results": results}
 
@@ -755,10 +785,9 @@ def get_blackboard_item(analysis_type: str, item_key: str):
 
 @app.get("/api/v1/blackboard/{analysis_type}/{item_key}/summary")
 def get_result_summary(analysis_type: str, item_key: str):
-    """Pipe the top hypothesis through ollama for a concise result:
-    a simplified expression (equation_recovery) or a plain-language description
-    of the identified function (signature_matching). Cached per hypothesis id;
-    degrades gracefully to the parsed explanation if ollama is unavailable.
+    """Send the top hypothesis through the LLM endpoint using the prompt its
+    producer declared ([display.<category>].prompt). Cached per hypothesis id;
+    without a declared prompt, or if the endpoint fails, returns the headline.
     """
     cat = analysis_type.strip()
     state_str = r.get(f"xbin:bb:{cat}:{item_key}")
@@ -768,29 +797,48 @@ def get_result_summary(analysis_type: str, item_key: str):
     hyps = state.get("hypotheses") or []
     if not hyps:
         return {"summary": ""}
-    top = hyps[0]; data = top.get("data") or {}; hyp_id = top.get("id")
+    top = hyps[0]; data = top.get("data"); hyp_id = top.get("id")
+    spec = _display_spec(cat, top)
     cache_key = f"xbin:summary:{cat}:{item_key}"
     cached = r.get(cache_key)
     if cached:
         c = json.loads(cached)
         if c.get("hyp_id") == hyp_id:
             return {"summary": c["text"], "cached": True}
-    if isinstance(data, dict) and data.get("known_function"):
-        prompt = (f"In one or two plain sentences, describe what the function "
-                  f"'{data['known_function']}' does. No preamble, no code.")
-    elif isinstance(data, dict) and data.get("recovered_expression"):
-        prompt = ("Rewrite this SMT2 bit-vector expression as a concise, human-readable "
-                  "formula (or a one-line plain-English description of what it computes). "
-                  "Output ONLY the simplified result, no preamble, no raw SMT2:\n\n"
-                  f"{data['recovered_expression']}")
-    else:
-        return {"summary": _summary_from_explanation(data)}
+    prompt = display.prompt(spec, data)
+    if not prompt:
+        return {"summary": display.headline(spec, data)}
     try:
-        text = _ollama_chat(prompt)
+        text = llm.complete(prompt, REST_PORT)
         r.set(cache_key, json.dumps({"hyp_id": hyp_id, "text": text}), ex=86400)
         return {"summary": text, "cached": False}
     except Exception as e:
-        return {"summary": _summary_from_explanation(data), "error": str(e)}
+        return {"summary": display.headline(spec, data), "error": str(e)}
+
+@app.get("/api/v1/blackboard/{analysis_type}/{item_key}/display")
+def get_item_display(analysis_type: str, item_key: str):
+    """Everything the details view shows for one item, rendered from the
+    producing plugins' [display.<category>] declarations: the headline, and per
+    hypothesis its scores, labelled detail fields and verification stamps."""
+    cat = analysis_type.strip()
+    state_str = r.get(f"xbin:bb:{cat}:{item_key}")
+    if not state_str:
+        raise HTTPException(status_code=404)
+    state = json.loads(state_str)
+    hyps = state.get("hypotheses") or []
+    stamps = state.get("verifications") or []
+    out = []
+    for h in hyps:
+        spec = _display_spec(cat, h)
+        out.append({
+            "id": h.get("id"), "backend": h.get("backend"), "producers": h.get("producers", []),
+            "score": h.get("score"), "raw_conf": h.get("raw_conf"),
+            "details": display.details(spec, h.get("data")),
+            "verifications": [v for v in stamps if v.get("target_id") == h.get("id")],
+        })
+    top_headline = display.headline(_display_spec(cat, hyps[0]), hyps[0].get("data")) if hyps else ""
+    return {"item_key": item_key, "category": cat, "status": state.get("status"),
+            "headline": top_headline, "hypotheses": out}
 
 @app.get("/api/v1/blackboard/{analysis_type}/{item_key}/consensus")
 def get_consensus(analysis_type: str, item_key: str):
@@ -1062,37 +1110,37 @@ def dashboard():
                 content.style.display='block';
                 document.getElementById('overlay').style.display='block';
                 document.getElementById('modal').style.display='flex';
-                content.innerText = 'Simplifying via ollama…';
+                content.innerText = 'Summarizing…';
                 try {
-                    const res = await fetch(`/api/v1/blackboard/${cat}/results`);
+                    const res = await fetch(`/api/v1/blackboard/${cat}/${encodeURIComponent(item)}/display`);
+                    if (!res.ok) { content.innerText = 'No data.'; return; }
                     const d = await res.json();
-                    const entry = (d.results || {})[item];
-                    if (!entry || !entry.hypotheses || !entry.hypotheses.length) { content.innerText = 'No data.'; return; }
+                    if (!d.hypotheses || !d.hypotheses.length) { content.innerText = 'No data.'; return; }
                     const lines = [];
-                    // Headline: the ollama-simplified result (simpler expression, or a
-                    // description for a signature match). Falls back to display_summary.
-                    let simplified = entry.display_summary || '';
+                    // Headline: the LLM summary from the producer's declared prompt,
+                    // falling back to its declared headline (both via the server).
+                    let summary = d.headline || '';
                     try {
                         const sRes = await fetch(`/api/v1/blackboard/${cat}/${encodeURIComponent(item)}/summary`);
                         const sD = await sRes.json();
-                        if (sD.summary) simplified = sD.summary;
+                        if (sD.summary) summary = sD.summary;
                     } catch (e) {}
-                    if (simplified) {
-                        lines.push('┌─ Simplified (ollama) ' + '─'.repeat(38));
-                        lines.push(simplified);
+                    if (summary) {
+                        lines.push('┌─ Summary ' + '─'.repeat(50));
+                        lines.push(summary);
                         lines.push('└' + '─'.repeat(59));
                         lines.push('');
                     }
-                    entry.hypotheses.forEach((h, i) => {
-                        const data = h.data || {};
+                    d.hypotheses.forEach((h, i) => {
                         lines.push('='.repeat(60));
                         lines.push(`#${i+1}  via ${h.backend}   score=${h.score}   raw_conf=${h.raw_conf}`);
-                        if ((h.validators||[]).length) lines.push(`vouched by: ${h.validators.join(', ')}`);
-                        if (data.known_function) lines.push(`Identity: ${data.known_function}` + (data.confidence!=null?`  (conf ${data.confidence})`:''));
-                        if (data.matchers) lines.push(`Matchers: ${(data.matchers||[]).join(', ')}`);
-                        if (data.explanation) lines.push(`\nExplanation:\n${data.explanation}`);
-                        if (data.recovered_expression) lines.push(`\nRaw SMT2:\n${data.recovered_expression}`);
-                        if (data.output_dir) lines.push(`Output: ${data.output_dir}`);
+                        const passes = (h.verifications || []).filter(v => v.verdict === 'PASS');
+                        if (passes.length) lines.push(`vouched by: ${passes.map(v => v.verifier_name).join(', ')}`);
+                        // Labelled fields, as the producing plugin declared them.
+                        (h.details || []).forEach(([label, text]) => {
+                            const block = text.length > 80 || text.includes('\\n');
+                            lines.push(block ? `\\n${label}:\\n${text}` : `${label}: ${text}`);
+                        });
                         lines.push('');
                     });
                     content.innerText = lines.join('\\n');
@@ -1231,14 +1279,13 @@ def dashboard():
                             let tableHtml = `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;"><div><h2 style="display:inline; margin-right:1rem;">${catLabel(cat)}</h2><div class="badge badge-ranker" style="display:inline; vertical-align:middle;">Ranker: ${rankerName}</div></div><div style="display:flex; gap:0.5rem;"><button class="btn btn-action" onclick="showBlackboardLogs('${cat}')">Audit Trail</button>${cat==='function_boundary'?'<button class="btn btn-primary btn-action" onclick="showExplanation(&quot;function_boundary&quot;,&quot;map&quot;)">View Map</button>':''}</div></div><table><thead><tr><th>${cat==='function_boundary'?'Address':'Item'}</th><th>${cat==='function_boundary'?'End / Size':'Result'}</th><th>Detail</th></tr></thead><tbody>`;
                             for(let k in d.results) {
                                 const item = d.results[k]; const top = item.hypotheses[0];
-                                const validators = top.validators || [];
+                                // Stamps live on the item, keyed by the hypothesis they target.
+                                const passes = (item.verifications || []).filter(v => v.target_id === top.id && v.verdict === 'PASS');
+                                const validators = passes.map(v => v.verifier_name);
                                 const vCount = validators.length;
-                                const data = top.data || {};
-                                // Prefer the server-computed readable summary (ollama-derived);
-                                // never show raw SMT2 in the results table.
+                                // The server renders this from the producer's declared headline.
                                 let resText = item.display_summary
-                                    || ((typeof top.data === 'string') ? top.data
-                                        : (data.known_function || JSON.stringify(data).substring(0,40)+'...'));
+                                    || ((typeof top.data === 'string') ? top.data : JSON.stringify(top.data || {}).substring(0,40)+'...');
                                 resText = String(resText).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
                                 const vList = vCount ? `Vouched by: ${validators.join(', ')}` : 'No validations yet';
                                 tableHtml += `<tr class="bb-row"><td><code>${k}</code></td><td style="color:var(--accent); font-weight:500;">${vCount ? '<span style="color:var(--success); margin-right:0.3rem;" title="'+vList+'">✓</span>' : ''}${resText}</td><td>${cat==='cfg_generation'?'<button class="btn btn-primary btn-action" onclick="showConsensus(&quot;'+cat+'&quot;,&quot;'+k+'&quot;)">Visual Graph</button> ':''}<button class="btn btn-primary btn-action" onclick="showExplanation('${cat}','${k}')">Details</button> <span style="font-size:0.6rem; color:var(--muted)">via ${top.backend}${vCount ? ` <span style="color:var(--success); cursor:help;" title="${vList}">+${vCount} vouches</span>` : ''} (Score: ${top.score})</span></td></tr>`;
@@ -1297,7 +1344,18 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
     def Heartbeat(self, request, context):
         worker_info = r.hget("xbin:active_workers", request.worker_id)
         if worker_info:
-            r.hset("xbin:worker_health", request.worker_id, json.dumps({"backend": worker_info.split(":")[-1], "last_heartbeat": time.time(), "message": request.status_message}))
+            # Merge into the record RegisterWorker wrote rather than replacing it:
+            # a bare overwrite dropped the role flags, display name and
+            # description the dashboard reads from it.
+            raw = r.hget("xbin:worker_health", request.worker_id)
+            try:
+                health = json.loads(raw) if raw else {}
+            except ValueError:
+                health = {}
+            health.setdefault("backend", worker_info.split(":")[-1])
+            health["last_heartbeat"] = time.time()
+            health["message"] = request.status_message
+            r.hset("xbin:worker_health", request.worker_id, json.dumps(health))
         return orchestrator_pb2.HeartbeatResponse(acknowledged=True)
 
     def PostResult(self, request, context):
@@ -1306,56 +1364,51 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
         weight = BACKEND_WEIGHTS.get(request.backend_name, DEFAULT_WEIGHT)
         timestamp = time.strftime("%H:%M:%S")
         audit_key = f"xbin:bb_logs:{cat}"
-        
-        state = json.loads(r.get(bb_key)) if r.exists(bb_key) else {"status": "PENDING", "hypotheses": [], "verifications": []}
-        if "verifications" not in state:
-            state["verifications"] = []
-        
+
         data = json.loads(request.result_data)
         hyp_id = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:12]
-        
-        # Deduplication: Check if this data already exists as a hypothesis
-        existing = next((h for h in state["hypotheses"] if h.get("id") == hyp_id), None)
-        if existing:
-            producers = existing.setdefault("producers", [])
-            if request.backend_name not in producers:
-                producers.append(request.backend_name)
-            new_hyp = existing
-        else:
-            new_hyp = {
-                "id": hyp_id,
-                "data": data, 
-                "score": round(request.confidence * weight, 3), 
-                "raw_conf": round(request.confidence, 3),
-                "backend": request.backend_name,
-                "producers": [request.backend_name]
-            }
-            state["hypotheses"].append(new_hyp)
-            log_entry = f"[{timestamp}] {request.backend_name} -> {request.item_key} (New Hypothesis)"
-            r.lpush(audit_key, log_entry); r.ltrim(audit_key, 0, 4999)
-            _d = data if isinstance(data, dict) else {}
-            _summary = (_d.get("known_function") or _d.get("recovered_expression")
-                        or (_d.get("explanation", "")[:60]) or "result")
-            sys_log(f"Result: {request.backend_name} -> {cat}/{request.item_key} = {_summary} (conf {round(request.confidence, 3)})")
 
-        # Re-sort hypotheses by score (rankers / initial scores set the ordering)
-        state["hypotheses"] = sorted(state["hypotheses"], key=lambda x: x["score"], reverse=True)
-        status = "RESOLVED"
-        if len(state["hypotheses"]) > 1:
-            if state["hypotheses"][0]["data"] != state["hypotheses"][1]["data"] and (state["hypotheses"][0]["score"] - state["hypotheses"][1]["score"]) <= MARGIN_THRESHOLD:
-                status = "CONFLICTED"
-        
-        state["status"] = status
-        r.set(bb_key, json.dumps(state))
-        
-        r.publish("xbin:events", json.dumps({
-            "type": "BLACKBOARD_UPDATE", 
-            "analysis_type": cat, 
-            "item_key": request.item_key, 
-            "new_hypothesis": new_hyp, 
-            "top_hypothesis": state["hypotheses"][0], 
-            "status": status
-        }))
+        with _item_lock(bb_key):
+            state = json.loads(r.get(bb_key)) if r.exists(bb_key) else {"status": "PENDING", "hypotheses": [], "verifications": []}
+            if "verifications" not in state:
+                state["verifications"] = []
+
+            # Deduplication: Check if this data already exists as a hypothesis
+            existing = next((h for h in state["hypotheses"] if h.get("id") == hyp_id), None)
+            if existing:
+                producers = existing.setdefault("producers", [])
+                if request.backend_name not in producers:
+                    producers.append(request.backend_name)
+                new_hyp = existing
+            else:
+                new_hyp = {
+                    "id": hyp_id,
+                    "data": data,
+                    "score": round(request.confidence * weight, 3),
+                    "raw_conf": round(request.confidence, 3),
+                    "backend": request.backend_name,
+                    "producers": [request.backend_name]
+                }
+                state["hypotheses"].append(new_hyp)
+                log_entry = f"[{timestamp}] {request.backend_name} -> {request.item_key} (New Hypothesis)"
+                r.lpush(audit_key, log_entry); r.ltrim(audit_key, 0, 4999)
+                sys_log(f"Result: {request.backend_name} -> {cat}/{request.item_key} = {_result_preview(data)} (conf {round(request.confidence, 3)})")
+
+            # Re-sort hypotheses by score (rankers / initial scores set the ordering)
+            state["hypotheses"] = sorted(state["hypotheses"], key=lambda x: x["score"], reverse=True)
+            status = _consensus_status(state["hypotheses"])
+            state["status"] = status
+            r.set(bb_key, json.dumps(state))
+
+            # Published under the lock so events for one item go out in write order.
+            r.publish("xbin:events", json.dumps({
+                "type": "BLACKBOARD_UPDATE",
+                "analysis_type": cat,
+                "item_key": request.item_key,
+                "new_hypothesis": new_hyp,
+                "top_hypothesis": state["hypotheses"][0],
+                "status": status
+            }))
         return orchestrator_pb2.PostResultResponse(accepted=True, current_status=status)
 
     def SubmitVerification(self, request, context):
@@ -1363,104 +1416,101 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
         bb_key = f"xbin:bb:{cat}:{request.item_key}"
         timestamp_str = time.strftime("%H:%M:%S")
         audit_key = f"xbin:bb_logs:{cat}"
-        
+
         target_id = (request.target_id or "").strip()
         if not target_id or target_id.upper() == "TOP":
             return orchestrator_pb2.SubmitVerificationResponse(
                 accepted=False,
                 error_message="Explicit target_id required; aliases like 'TOP' are not permitted."
             )
-            
+
         verdict = (request.verdict or "").strip().upper()
         if verdict not in ["PASS", "FAIL", "ABSTAIN"]:
             return orchestrator_pb2.SubmitVerificationResponse(
                 accepted=False,
                 error_message=f"Invalid verdict '{request.verdict}'. Must be PASS, FAIL, or ABSTAIN."
             )
-            
-        if not r.exists(bb_key):
-            return orchestrator_pb2.SubmitVerificationResponse(
-                accepted=False,
-                error_message=f"Item '{request.item_key}' not found on blackboard."
-            )
-            
-        state = json.loads(r.get(bb_key))
-        target_hyp = next((h for h in state.get("hypotheses", []) if h.get("id") == target_id), None)
-        if not target_hyp:
-            return orchestrator_pb2.SubmitVerificationResponse(
-                accepted=False,
-                error_message=f"Target hypothesis ID '{target_id}' not found."
-            )
-            
-        conf_val = round(float(request.confidence), 3) if request.HasField("confidence") else None
-        stamp_id = f"stamp_{uuid.uuid4().hex[:12]}"
-        iso_timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        stamp = {
-            "stamp_id": stamp_id,
-            "target_id": target_id,
-            "verifier_name": request.backend_name,
-            "verifier_version": request.verifier_version or "1.0",
-            "verdict": verdict,
-            "confidence": conf_val,
-            "evidence": request.evidence if request.evidence else None,
-            "timestamp": iso_timestamp
-        }
-        
-        verifications = state.setdefault("verifications", [])
-        verifications.append(stamp)
-        
-        # Save state without mutating hypothesis scores or re-ordering hypotheses
-        r.set(bb_key, json.dumps(state))
-        
-        log_entry = f"[{timestamp_str}] {request.backend_name} STAMPED {request.item_key} ({target_id}: {verdict})"
-        r.lpush(audit_key, log_entry); r.ltrim(audit_key, 0, 4999)
-        sys_log(f"Verification Stamp: {request.backend_name} v{request.verifier_version or '1.0'} -> {cat}/{request.item_key} target {target_id} = {verdict}")
-        
-        r.publish("xbin:events", json.dumps({
-            "type": "BLACKBOARD_UPDATE", 
-            "analysis_type": cat, 
-            "item_key": request.item_key, 
-            "verification_stamp": stamp, 
-            "top_hypothesis": state["hypotheses"][0] if state.get("hypotheses") else None, 
-            "status": state.get("status", "RESOLVED"),
-            "is_verification": True
-        }))
-        
+
+        with _item_lock(bb_key):
+            if not r.exists(bb_key):
+                return orchestrator_pb2.SubmitVerificationResponse(
+                    accepted=False,
+                    error_message=f"Item '{request.item_key}' not found on blackboard."
+                )
+
+            state = json.loads(r.get(bb_key))
+            target_hyp = next((h for h in state.get("hypotheses", []) if h.get("id") == target_id), None)
+            if not target_hyp:
+                return orchestrator_pb2.SubmitVerificationResponse(
+                    accepted=False,
+                    error_message=f"Target hypothesis ID '{target_id}' not found."
+                )
+
+            conf_val = round(float(request.confidence), 3) if request.HasField("confidence") else None
+            stamp_id = f"stamp_{uuid.uuid4().hex[:12]}"
+            iso_timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            stamp = {
+                "stamp_id": stamp_id,
+                "target_id": target_id,
+                "verifier_name": request.backend_name,
+                "verifier_version": request.verifier_version or "1.0",
+                "verdict": verdict,
+                "confidence": conf_val,
+                "evidence": request.evidence if request.evidence else None,
+                "timestamp": iso_timestamp
+            }
+
+            verifications = state.setdefault("verifications", [])
+            verifications.append(stamp)
+
+            # Save state without mutating hypothesis scores or re-ordering hypotheses
+            r.set(bb_key, json.dumps(state))
+
+            log_entry = f"[{timestamp_str}] {request.backend_name} STAMPED {request.item_key} ({target_id}: {verdict})"
+            r.lpush(audit_key, log_entry); r.ltrim(audit_key, 0, 4999)
+            sys_log(f"Verification Stamp: {request.backend_name} v{request.verifier_version or '1.0'} -> {cat}/{request.item_key} target {target_id} = {verdict}")
+
+            r.publish("xbin:events", json.dumps({
+                "type": "BLACKBOARD_UPDATE",
+                "analysis_type": cat,
+                "item_key": request.item_key,
+                "verification_stamp": stamp,
+                "top_hypothesis": state["hypotheses"][0] if state.get("hypotheses") else None,
+                "status": state.get("status", "RESOLVED"),
+                "is_verification": True
+            }))
+
         return orchestrator_pb2.SubmitVerificationResponse(accepted=True, error_message="")
 
     def UpdateRank(self, request, context):
         cat = request.analysis_type.strip()
         bb_key = f"xbin:bb:{cat}:{request.item_key}"
-        if not r.exists(bb_key):
-            return orchestrator_pb2.UpdateRankResponse(accepted=False)
-            
-        state = json.loads(r.get(bb_key))
-        target_hyp = next((h for h in state["hypotheses"] if h.get("id") == request.target_hypothesis_id), None)
-        
-        if not target_hyp:
-            return orchestrator_pb2.UpdateRankResponse(accepted=False)
-            
-        target_hyp["score"] = round(request.new_score, 3)
-        state["hypotheses"] = sorted(state["hypotheses"], key=lambda x: x["score"], reverse=True)
-        
-        status = "RESOLVED"
-        if len(state["hypotheses"]) > 1:
-            if state["hypotheses"][0]["data"] != state["hypotheses"][1]["data"] and (state["hypotheses"][0]["score"] - state["hypotheses"][1]["score"]) <= MARGIN_THRESHOLD:
-                status = "CONFLICTED"
-        
-        state["status"] = status
-        r.set(bb_key, json.dumps(state))
-        
-        sys_log(f"Rank Update [{cat}]: {request.item_key} via {request.backend_name}")
-        r.publish("xbin:events", json.dumps({
-            "type": "BLACKBOARD_UPDATE", 
-            "analysis_type": cat, 
-            "item_key": request.item_key, 
-            "new_hypothesis": target_hyp, 
-            "top_hypothesis": state["hypotheses"][0], 
-            "status": status,
-            "is_rank_update": True
-        }))
+        with _item_lock(bb_key):
+            if not r.exists(bb_key):
+                return orchestrator_pb2.UpdateRankResponse(accepted=False)
+
+            state = json.loads(r.get(bb_key))
+            target_hyp = next((h for h in state["hypotheses"] if h.get("id") == request.target_hypothesis_id), None)
+
+            if not target_hyp:
+                return orchestrator_pb2.UpdateRankResponse(accepted=False)
+
+            target_hyp["score"] = round(request.new_score, 3)
+            state["hypotheses"] = sorted(state["hypotheses"], key=lambda x: x["score"], reverse=True)
+            status = _consensus_status(state["hypotheses"])
+            state["status"] = status
+            r.set(bb_key, json.dumps(state))
+
+            sys_log(f"Rank Update [{cat}]: {request.item_key} via {request.backend_name}")
+            r.publish("xbin:events", json.dumps({
+                "type": "BLACKBOARD_UPDATE",
+                "analysis_type": cat,
+                "item_key": request.item_key,
+                "new_hypothesis": target_hyp,
+                "top_hypothesis": state["hypotheses"][0],
+                "status": status,
+                "is_rank_update": True
+            }))
         return orchestrator_pb2.UpdateRankResponse(accepted=True)
 
 def is_port_in_use(port):

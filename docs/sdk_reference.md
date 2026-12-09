@@ -171,6 +171,81 @@ Fetch current results from the blackboard.
 - `category`: The blackboard category to query.
 - `item_key`: Optional. Filter for a specific item.
 
+#### `xbin.llm(prompt, system=None, messages=None, model=None, max_tokens=512, temperature=0.0)`
+Ask the fleet's shared LLM and return the reply text. See [Using an LLM](#-using-an-llm).
+
+---
+
+## 🤖 Using an LLM
+
+xbin runs **one LLM endpoint for the whole fleet**, so a plugin never installs,
+starts or configures a model server, and never carries an endpoint, model name
+or API key in its image.
+
+```python
+import xbin
+
+try:
+    explanation = xbin.llm(f"Explain this expression: {expr}", system="Be brief.")
+except xbin.LLMError as e:          # gateway down, upstream down, timeout...
+    explanation = None              # degrade; an exception in a callback kills the worker
+```
+
+Declare that your plugin uses it, in `xbin-plugin.toml`:
+
+```toml
+[llm]
+```
+
+That is all. When the plugin starts, the orchestrator brings the LLM up first.
+With nothing configured, it starts a server in a container (`xbin-llm`) and
+downloads the fleet model, once. If a server is already listening on `:11434`,
+it uses that one instead but never modifies it. When that server lacks the
+fleet model, the orchestrator reports what it has: pull the model there, or
+set `XBIN_LLM_MODEL` to one of them.
+
+**How it works.** The orchestrator serves an OpenAI-compatible gateway at
+`/api/v1/llm/v1/...` and passes it to every worker as `XBIN_LLM_URL`,
+`XBIN_LLM_MODEL` and `XBIN_LLM_API_KEY`. The key is a caller tag
+(`xbin-<backend>`) for usage accounting, not a secret. The gateway:
+
+- fills in the fleet model when a request names none;
+- adds the real upstream credential, which never enters a worker;
+- caps concurrent upstream requests and queues the rest;
+- passes streaming and every other endpoint straight through.
+
+**Bringing your own client.** Any OpenAI-compatible library works: use
+`xbin.llm_config()` for `url` / `model` / `api_key`. If your tool reads its own
+environment variables, map the gateway onto them instead of hard-coding an
+endpoint:
+
+```toml
+[llm]
+env = { url = "MYTOOL_BASE_URL", model = "MYTOOL_MODEL", api_key = "MYTOOL_KEY" }
+required = false   # only wire the variables in; don't bring the LLM up on start
+```
+
+**Operators** configure it once, on the orchestrator. All settings are optional:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `XBIN_LLM_UPSTREAM` | unset (managed local server) | OpenAI-compatible base URL (`.../v1`) of an existing server, local or hosted |
+| `XBIN_LLM_MODEL` | `qwen2.5-coder:7b` | Fleet default model |
+| `XBIN_LLM_API_KEY` | none | Credential sent upstream |
+| `XBIN_LLM_MAX_CONCURRENCY` | `4` | Upstream requests in flight at once |
+| `XBIN_LLM_TIMEOUT` | `600` | Seconds per upstream request |
+| `XBIN_LLM_AUTOSTART` | `1` | `0` never starts a server automatically |
+| `XBIN_LLM_GPU` | `auto` | `auto` uses `--gpus all` when Docker has the nvidia runtime |
+| `XBIN_LLM_IMAGE` | `ollama/ollama` | Image for the managed server |
+
+`OLLAMA_URL` / `OLLAMA_MODEL` still work as fallbacks. Downloaded models live in
+`<CACHE_DIR>/llm` and survive restarts. When the orchestrator itself runs in a
+container (`docker compose`), it cannot manage a local server, so set
+`XBIN_LLM_UPSTREAM`. `GET /api/v1/llm/status` (or `libxbin`'s
+`client.llm_status()`) shows where the gateway points, whether the upstream
+answers, the queue depth and per-plugin usage. `make preflight` checks it for
+any tier with a plugin that requires it.
+
 ---
 
 ## 📋 The Plugin Manifest (`xbin-plugin.toml`)
@@ -194,6 +269,13 @@ e2e_timeout = 1800               # this plugin's contribution to the tier's time
 [[mounts]]                       # persistent cache, survives container restarts
 cache  = "job_outputs"           # plain dir name; becomes <CACHE_DIR>/job_outputs
 target = "/opt/mytool/job_outputs"   # absolute path inside the container
+
+[llm]                            # uses the fleet's shared LLM (see "Using an LLM")
+
+[display.signature_matching]     # how results posted to this category read
+headline = ["{name} — {notes|section:Summary}", "{name}"]
+prompt   = ["In one sentence, describe what the function '{name}' does."]
+details  = [{ field = "name", label = "Identity" }, "notes"]
 ```
 
 | Field | Default | Effect |
@@ -204,9 +286,38 @@ target = "/opt/mytool/job_outputs"   # absolute path inside the container
 | `tiers` | none | Tier membership for `tests/e2e_driver.py`. A tier's fleet, required categories and timeout are all derived from these. |
 | `e2e_timeout` | `1800` | A tier's timeout is the max over its member plugins. |
 | `[[mounts]]` | none | `cache` must be a plain directory name and `target` an absolute path, or the entry is rejected. |
+| `[display.<category>]` | JSON preview | How results in `<category>` read. See below. |
+| `[llm]` / `llm = true` | none | Uses the fleet's shared LLM: brought up before the plugin starts; `env` maps it onto the tool's own variable names; `required = false` only wires it in. See [Using an LLM](#-using-an-llm). |
 
 The manifest is surfaced on `/api/v1/plugins/available` and through
 `libxbin`'s `PluginInfo` (`weight`, `tiers`).
+
+### Presenting results: `[display.<category>]`
+
+The core knows no category's `result_data` schema, so a plugin says how its
+results read to people. Key the table by the category you post to; a plugin that
+posts to two categories (`post_result(..., category=...)`) declares both.
+
+| Key | Used for | Without it |
+|---|---|---|
+| `headline` | The one-liner on the results table (`display_summary` in `/results`) | A JSON preview |
+| `prompt` | The prompt `/summary` sends to the LLM endpoint (`XBIN_LLM_URL` / `XBIN_LLM_MODEL`) | `/summary` returns the headline |
+| `details` | Which fields the details view (`/display`) lists, in order, with labels | Every non-empty field, by name |
+
+`headline` and `prompt` are ordered lists of templates, and the first that
+renders wins. A template renders only if every field it names is present and
+non-empty. An entry can also be a table, `{ template = "...", requires = ["field"] }`,
+to require fields the text does not show. Placeholders:
+
+- `{field}`: a top-level field of `result_data`.
+- `{field|section:Heading}`: the prose under a markdown `Heading` in that field,
+  or its first prose line when the heading is absent.
+- `{{` / `}}`: literal braces.
+
+When several plugins declare the same category, the declaration of the backend
+that produced the hypothesis is used, else the first one found. Declare it in
+every plugin that posts to the category, so each still renders after the others
+are removed. `tests/test_plugin_metadata.py` fails on a malformed entry.
 
 ### Beyond the manifest
 

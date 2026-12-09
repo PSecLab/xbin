@@ -7,7 +7,7 @@ semantics to `equation_recovery` and any identity matches it finds to
 
 - **Base image:** `bind:latest` — see [`../../_bases/bind/`](../../_bases/bind/README.md)
 - **Tiers:** `full`, `heavy`
-- **Extra services:** ollama on `:11434` with `qwen2.5-coder:7b`
+- **Extra services:** the fleet's shared LLM (declared via `[llm]`; started automatically)
 
 ## Operational notes
 

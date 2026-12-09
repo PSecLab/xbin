@@ -84,7 +84,8 @@ change would break that, it belongs on the plugin side of the line.
 When the core seems to need to know something tool-specific, add a **generic
 declaration** the plugin fills in — that is what `xbin-plugin.toml` is for — not
 a special case. Existing declarations: consensus `weight`, cache `[[mounts]]`,
-`shm_size`, e2e `tiers`, and plugin-provided `preflight_checks.py`.
+`shm_size`, e2e `tiers`, result presentation `[display.<category>]`, use of
+the shared LLM `[llm]`, and plugin-provided `preflight_checks.py`.
 
 ## Commands
 

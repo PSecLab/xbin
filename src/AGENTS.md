@@ -42,6 +42,12 @@ In `XbinOrchestratorServicer.PostResult` / `SubmitVerification` / `UpdateRank`:
   score gap is `<= MARGIN_THRESHOLD` (0.05); otherwise `RESOLVED`.
 - Verifiers attach immutable stamps and never touch scores. Rankers are the only
   thing allowed to set a score or reorder.
+- Every write to an `xbin:bb:` item is a read-modify-write of one JSON blob on a
+  threaded gRPC server: do it inside `with _item_lock(bb_key):`, publishing the
+  event before releasing, or concurrent posts silently lose hypotheses.
+- Stamps live on the item (`verifications`, keyed by `target_id`), not on the
+  hypotheses an event carries. A ranker that scores by stamps must read the item
+  (`xbin.get_analysis(category, item_key)`).
 
 ## Regenerating gRPC stubs
 
@@ -75,6 +81,15 @@ wrong data.
 - **The dashboard is one big HTML/JS string literal** inside `main.py:dashboard()`.
   It must stay tool-agnostic too: colour by hashing the backend name
   (`backendColor()`), never by matching on it.
+- **The shared LLM lives in `xbin_orchestrator/llm.py`**: an OpenAI-compatible
+  gateway (`/api/v1/llm/v1/...`), its config (`XBIN_LLM_*`) and the managed
+  local server. Everything LLM goes through it -- the core's own `/summary`
+  calls included -- so it shares one queue and one usage count. `preflight.py`
+  keeps a stdlib-only copy of the config reading; keep the two in step.
+- **No `result_data` field names in the core.** How a result reads (headline,
+  LLM prompt, detail labels) is declared by plugins under
+  `[display.<category>]` and rendered by `display.py`. Reach for a declaration,
+  not a `data.get("some_field")`.
 - **Redis is self-managed**: if none is running and the orchestrator is not
   inside Docker, it `docker run`s `xbin-redis`.
 - **Discovery precedence** is manifest > `@xbin.plugin` decorator regex >
