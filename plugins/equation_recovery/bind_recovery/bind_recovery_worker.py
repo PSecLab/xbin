@@ -26,6 +26,10 @@ import urllib.request
 
 import xbin
 
+import sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # its sibling module, however it is loaded
+import modelica_export  # noqa: E402
+
 CATEGORY = "equation_recovery"
 BIND_ROOT = os.environ.get("BIND_ROOT", "")
 BIND_DEPS = os.environ.get("BIND_DEPS", "")
@@ -264,9 +268,11 @@ def to_standard(node, detail, program):
                         f"{node.get('scope') or ''}").strip(),
     }
     if program and program.get("source"):
-        data["program"] = {"language": "julia", "source": program["source"], "entry": "BINDProgram.evaluate",
-                           "sha256": hashlib.sha256(program["source"].encode()).hexdigest(),
-                           "manifest": portable(program.get("manifest") or {})}
+        data["programs"] = [{"language": "julia", "source": program["source"], "entry": "BINDProgram.evaluate",
+                             "fidelity": "exact",
+                             "notes": "BIND's standalone export: float32 and ARM register/memory semantics",
+                             "sha256": hashlib.sha256(program["source"].encode()).hexdigest(),
+                             "manifest": portable(program.get("manifest") or {})}]
     if rendering:
         data["recovered_expression"], data["expression_format"] = rendering, fmt
     return node["address"], data, 1.0 if node.get("state") == "recovered" else 0.5
@@ -346,6 +352,20 @@ class Session:
             self.proc.kill()
 
 
+def with_modelica(results, package):
+    """Add the Modelica engineering view to each result that has one; say why
+    not on the others. ``results`` is ``[(node, (key, data, confidence))]``."""
+    models = {key: (node.get("label") or node["id"], data["model"]) for node, (key, data, _) in results}
+    generated = modelica_export.generate(models, package)
+    for node, (key, data, _) in results:
+        mo = generated.get(key) or {"unsupported": "not translated"}
+        if "source" in mo:
+            data.setdefault("programs", []).append(mo)
+        else:
+            data["validation"]["modelica"] = f"not generated: {mo['unsupported']}"
+    return results
+
+
 def write_runtime_config():
     """BIND reads its FastDyn location from a config file; point it at BIND_DEPS."""
     path = os.path.join(STATE, "config", "bind", "runtime.json")
@@ -387,8 +407,9 @@ class BindRecovery:
 
     def publish(self, session):
         graph = session.call("/api/graph")
-        posted = 0
-        for node in graph.get("nodes", []):
+        nodes = graph.get("nodes", [])
+        results = []
+        for node in nodes:
             if node.get("state") != "recovered":
                 continue
             fid = node["id"]
@@ -403,11 +424,18 @@ class BindRecovery:
             except Exception as e:                      # one odd model must not drop the rest
                 print(f"[bind] {fid}: cannot convert ({type(e).__name__}: {e})")
                 continue
-            if result and xbin.post_result(item_key=result[0], data=result[1], confidence=result[2]):
-                posted += 1
-        print(f"[bind] posted {posted} validated models "
-              f"({sum(n.get('state') == 'recovered' for n in graph.get('nodes', []))} recovered of "
-              f"{len(graph.get('nodes', []))} functions)")
+            if result:
+                results.append((node, result))
+        try:
+            with_modelica(results, f"BIND_{str(graph.get('target_id', ''))[:12] or 'model'}")
+        except Exception as e:                          # the exact models still go out
+            print(f"[bind] Modelica generation failed ({type(e).__name__}: {e})")
+        posted = sum(bool(xbin.post_result(item_key=key, data=data, confidence=conf))
+                     for _, (key, data, conf) in results)
+        modelica = sum(any(p.get("language") == "modelica" for p in data.get("programs", []))
+                       for _, (_, data, _) in results)
+        print(f"[bind] posted {posted} validated models, {modelica} with Modelica "
+              f"({len(results)} recovered of {len(nodes)} functions)")
 
 
 if __name__ == "__main__":

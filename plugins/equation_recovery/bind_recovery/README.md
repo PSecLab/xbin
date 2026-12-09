@@ -17,12 +17,24 @@ One result per recovered function, keyed by its entry address (`0x80000be`):
 | field | content |
 |---|---|
 | `model` | **the claim.** `{kind, inputs, outputs, ...}`: typed signals with their ABI locations (`register:d0+4`), and per kind the structure: `piecewise` → `pieces[{guard, expression, component, path_signature}]` where `guard` holds the binary-derived predicate, input bounds and control state; `guarded_function` → `domain`, `paths`; `state_transition` → the connected control graph. Host paths are stripped so the claim is portable. |
-| `program` | BIND's standalone Julia export (`BINDProgram.evaluate`, bit-exact ARM register/memory semantics; no Python, PySR or ELF needed to run it), with its manifest. |
+| `programs` | **Julia, `exact`:** BIND's standalone export (`BINDProgram.evaluate`; float32 and ARM register/memory semantics; no Python, PySR or ELF needed to run it), with its manifest. **Modelica, `approximate`:** the engineering view, generated from the model (`modelica_export.py`): a package holding the function and every function it calls, with guards as `if/elseif`, recursion and calls intact, pointer writes as output words, and the validated domain on each input. `Real` is float64, so it is an approximation of the float32 binary, valid inside that domain. |
 | `validation` | BIND's verdict and per-split validation reports (counts, max abs/ULP error). |
 | `recovered_expression` | the model rendered as math, e.g. `y0 = (x1 * (1.0 - x2)) + (x2 * x0)`, with dependency components inlined. |
 
 Two producers that recover the same model merge into one hypothesis; the
 program, validation and wording are evidence and never split them.
+
+## Modelica coverage
+
+Generated for `piecewise` and `guarded_function` models. A `state_transition`
+model (e.g. a controller's step function) is the binary's own control flow with
+learned numerical stages swapped in; it has no equation-level form, so it gets
+no Modelica and `validation.modelica` says why, rather than an invented one.
+
+On the PID demo, 10 of 11 functions get Modelica. Run against BIND's exact
+Julia on 25 random in-domain inputs each, every one agrees to float32
+rounding (max relative difference 1.6e-7), and `reset_state`'s memory writes
+match byte for byte.
 
 ## Setup
 
@@ -61,4 +73,5 @@ BIND targets ARM Thumb hard-float ELF with DWARF.
 * Functions BIND covers only as part of a connected model, or fails to recover,
   are not posted; its dashboard (in the session log) explains each.
 
-Test the conversion without BIND: `pytest plugins/equation_recovery/bind_recovery`.
+Test the conversion without BIND: `pytest plugins/equation_recovery/bind_recovery`
+(the OpenModelica test runs when `omc` is installed).

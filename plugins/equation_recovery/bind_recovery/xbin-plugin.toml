@@ -38,5 +38,5 @@ details = [
   { field = "explanation", label = "Scope" },
   { field = "validation", label = "Validation" },
   { field = "model", label = "Model (structured)" },
-  { field = "program", label = "Julia program" },
+  { field = "programs", label = "Programs (Julia exact, Modelica approximate)" },
 ]

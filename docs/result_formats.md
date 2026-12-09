@@ -132,13 +132,19 @@ The fields are the same as `signature_matching`. **Claim:** `known_function`.
 | Field | Type | |
 |---|---|---|
 | `model` | model | The mathematical model, as data. **Claim when given.** See below. |
-| `program` | object | An executable form of the model: `{language, source, entry}`, e.g. a standalone Julia program. Evidence. |
+| `programs` | list | Executable forms of the model: `[{language, source, entry, fidelity, notes}]`. `fidelity` is `exact` (reproduces the binary, e.g. float32 and memory semantics) or `approximate` (e.g. a float64 Modelica model an engineer can simulate against a plant). Evidence. |
 | `validation` | object | How the model was checked: status, per-split counts, error bounds. Evidence. |
 | `recovered_expression` | string | The recovered expression, or a readable rendering of `model`. A number is accepted and turned into a string. **Claim when there is no model.** |
 | `expression_format` | string | Its notation: `smt2`, `sympy`, `python`, `c`, `julia` or `text`. |
 | `explanation` | string | Markdown. The claim when there is neither a model nor an expression. |
 
 Give at least one of `model`, `recovered_expression` and `explanation`.
+
+A model is data, not code: real functions keep state, branch, call each other
+and write memory, which no closed-form expression captures. So the model says
+*what* is computed (interface, domain, structure) and `programs` say *how*,
+runnably. Several programs can describe one model: an exact one to check it
+against the binary, an approximate one to reason and simulate with.
 
 **Claim:** the model, else the expression, else the explanation. A tool that
 recovers a full model should post it, with `recovered_expression` as its
@@ -170,7 +176,8 @@ A **model** is `{kind, inputs, outputs, ...}`:
            "pieces": [{"guard": {"input_bounds": [[-16.4, 16.2], [-8.9, 8.8]]},
                        "expression": "x0 - x1"}]},
  "recovered_expression": "y0 = x0 - x1", "expression_format": "sympy",
- "program": {"language": "julia", "entry": "evaluate", "source": "..."},
+ "programs": [{"language": "julia", "entry": "evaluate", "fidelity": "exact", "source": "..."},
+              {"language": "modelica", "entry": "Pkg.error_value", "fidelity": "approximate", "source": "..."}],
  "validation": {"status": "validated", "final": {"passed": 132, "failed": 0}}}
 ```
 

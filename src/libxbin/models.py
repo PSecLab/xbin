@@ -272,6 +272,14 @@ class Function:
         """The recovered mathematical model (``{kind, inputs, outputs, ...}``), if any."""
         return (self.claim("equation_recovery") or {}).get("model")
 
+    def program(self, language: str) -> Optional[Dict[str, Any]]:
+        """An executable form of the model in ``language`` (e.g. ``"julia"``,
+        ``"modelica"``): ``{language, source, entry, fidelity, notes}``."""
+        for prog in (self.claim("equation_recovery") or {}).get("programs") or []:
+            if isinstance(prog, dict) and prog.get("language") == language:
+                return prog
+        return None
+
     @property
     def cfg(self) -> Optional[Dict[str, Any]]:
         return self.claim("cfg_generation")

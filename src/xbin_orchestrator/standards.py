@@ -240,10 +240,18 @@ def _model(v):
     return v, None
 
 
-def _program(v):
-    if not (isinstance(v, dict) and isinstance(v.get("language"), str) and v["language"]
-            and isinstance(v.get("source"), str) and v["source"].strip()):
-        return v, "must be `{language, source, entry?}`"
+FIDELITY = ("exact", "approximate")
+
+
+def _programs(v):
+    if not isinstance(v, list) or not v:
+        return v, "must be a non-empty list of `{language, source, entry?, fidelity?, notes?}`"
+    for i, prog in enumerate(v):
+        if not (isinstance(prog, dict) and isinstance(prog.get("language"), str) and prog["language"]
+                and isinstance(prog.get("source"), str) and prog["source"].strip()):
+            return v, f"[{i}] needs `language` and `source`"
+        if prog.get("fidelity") is not None and prog["fidelity"] not in FIDELITY:
+            return v, f"[{i}].fidelity must be one of {', '.join(FIDELITY)}"
     return v, None
 
 
@@ -330,8 +338,9 @@ CATEGORIES = {c.name: c for c in [
         {"model": Field(_model, "model", "The mathematical model: `{kind, inputs, outputs, ...}` with typed "
                                          "signals (" + ", ".join(MODEL_TYPES) + "). The claim when given.",
                         strict=True),
-         "program": Field(_program, "program", "An executable form of the model: `{language, source, entry}` "
-                                               "(e.g. a standalone Julia program). Evidence, not compared."),
+         "programs": Field(_programs, "list", "Executable forms of the model: `[{language, source, entry, "
+                                             "fidelity, notes}]`, `fidelity` being `exact` (reproduces the binary) "
+                                             "or `approximate` (e.g. a float64 engineering model). Evidence, not compared."),
          "validation": Field(_object, "object", "How the model was checked (status, checks, error bounds). Evidence."),
          "recovered_expression": Field(_expression, "string", "The recovered expression, or a readable rendering "
                                        "of `model` (a number is accepted and stringified).",

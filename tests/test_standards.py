@@ -75,13 +75,14 @@ MODEL = {"kind": "piecewise", "inputs": [{"name": "x0", "type": "float32"}, {"na
 
 def test_equation_model_is_the_claim():
     data = {"model": MODEL, "recovered_expression": "y0 = x1 * x0",
-            "program": {"language": "julia", "source": "f(x0, x1) = x1 * x0", "entry": "f"},
+            "programs": [{"language": "julia", "source": "f(x0, x1) = x1 * x0", "entry": "f", "fidelity": "exact"},
+                         {"language": "modelica", "source": "function f ... end f;", "fidelity": "approximate"}],
             "validation": {"status": "validated"}}
     c = st.check("equation_recovery", "0x10", data)
     assert not c.errors and not c.warnings
     assert st.claim("equation_recovery", c.data) == {"model": MODEL}
     # Evidence (program, validation, rendering) never splits agreeing producers.
-    other = dict(data, program={"language": "julia", "source": "other"}, recovered_expression="x0*x1")
+    other = dict(data, programs=[{"language": "julia", "source": "other"}], recovered_expression="x0*x1")
     assert st.hypothesis_id("equation_recovery", other, "0x10") == st.hypothesis_id("equation_recovery", data, "0x10")
     assert st.hypothesis_id("equation_recovery", {"model": dict(MODEL, kind="other")}, "0x10") != \
         st.hypothesis_id("equation_recovery", data, "0x10")
@@ -99,8 +100,9 @@ def test_malformed_models_are_rejected(model):
 def test_model_host_paths_and_bad_programs_are_flagged():
     c = st.check("equation_recovery", "0x10", {"model": dict(MODEL, library="/opt/tool/lib")})
     assert not c.errors and "host paths" in c.warnings[0]
-    c = st.check("equation_recovery", "0x10", {"model": MODEL, "program": {"source": "x"}})
-    assert not c.errors and "`program`" in c.warnings[0]      # bad evidence is kept, flagged
+    for bad in ({"source": "x"}, [{"source": "x"}], [{"language": "c", "source": "x", "fidelity": "close"}]):
+        c = st.check("equation_recovery", "0x10", {"model": MODEL, "programs": bad})
+        assert not c.errors and "`programs`" in c.warnings[0]     # bad evidence is kept, flagged
 
 
 def test_cfg_requires_the_entry_block_and_block_addresses():

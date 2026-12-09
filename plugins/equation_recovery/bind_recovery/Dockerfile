@@ -15,6 +15,6 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY src ./src
 RUN pip install --no-cache-dir --break-system-packages .
-COPY bind_recovery_worker.py .
+COPY bind_recovery_worker.py modelica_export.py ./
 ENV XBIN_ORCHESTRATOR=localhost:50051
 CMD ["python3", "bind_recovery_worker.py"]
