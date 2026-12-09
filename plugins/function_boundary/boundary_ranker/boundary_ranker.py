@@ -26,8 +26,11 @@ class BoundaryRanker:
         item = xbin.get_analysis(category, item_key)
         if not isinstance(item, dict):
             return
-        pass_counts = Counter(v.get("target_id") for v in item.get("verifications", [])
-                              if v.get("verdict") == "PASS")
+        # Count verifiers, not stamps: tools that agree share one hypothesis, so
+        # a verifier may see (and stamp) it again each time another producer joins.
+        pass_counts = Counter(target for target, _ in {
+            (v.get("target_id"), v.get("verifier_name"))
+            for v in item.get("verifications", []) if v.get("verdict") == "PASS"})
 
         for hyp in item.get("hypotheses", []):
             v_count = pass_counts.get(hyp.get("id"), 0)
@@ -39,7 +42,7 @@ class BoundaryRanker:
             if v_count >= 2:
                 new_score += 1.0
             if abs(new_score - hyp.get("score", 0)) > 0.01:
-                print(f"[RANKER] Judging {item_key}/{hyp['id']}: {v_count} PASS stamps -> New Score: {new_score}")
+                print(f"[RANKER] Judging {item_key}/{hyp['id']}: {v_count} PASS verifiers -> New Score: {new_score}")
                 xbin.update_rank(item_key=item_key, target_id=hyp["id"], new_score=new_score)
 
 if __name__ == "__main__":

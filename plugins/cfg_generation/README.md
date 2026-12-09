@@ -1,11 +1,11 @@
 # `cfg_generation`
 
-Plugins in this category answer **"what is this binary's control flow?"** by
-generating a Control Flow Graph for the uploaded target. Tools here compete: they
-post to the same blackboard for the same item key and the orchestrator scores
-them against each other.
-
-By convention `result_data` is a graph with `nodes` and `edges` lists.
+Plugins in this category answer **"what is this function's control flow?"**.
+Each posts one graph per function, keyed by the function's entry address, in the
+[standard format](../../docs/result_formats.md#cfg_generation-what-is-this-functions-control-flow-graph):
+`nodes` (basic blocks) and `edges` (typed transfers), all at link-time addresses.
+Tools whose graphs show the same control flow share one hypothesis; the
+orchestrator scores the rest against each other.
 
 | Plugin | Backend | Weight |
 |---|---|---|

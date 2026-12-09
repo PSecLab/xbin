@@ -31,13 +31,14 @@ The primary method for contributing producer hypotheses to the blackboard. This 
 
 - **Request (`PostResultRequest`)**:
     - `analysis_type` (string): The category (blackboard) for this result (e.g., `symbol_matching`).
-    - `item_key` (string): The unique identifier for the item being analyzed (e.g., a function address `0x401000` or a filename `ls.bin`).
+    - `item_key` (string): The subject of the result. In a known category it is the function's entry address, canonicalized by the orchestrator (`0x00401000` → `0x401000`); see [Result formats](result_formats.md).
     - `result_data` (string): A **JSON-encoded string** containing the actual analysis payload.
     - `confidence` (float): The tool's certainty (0.0 to 1.0).
     - `backend_name` (string): The tool's identity.
 - **Response (`PostResultResponse`)**:
     - `accepted` (bool): True if the hypothesis was recorded.
-    - `current_status` (string): The new resolution status of the item (e.g., `RESOLVED`, `CONFLICTED`).
+    - `current_status` (string): The new resolution status of the item (e.g., `RESOLVED`, `CONFLICTED`), or `REJECTED`.
+    - `error_message` (string): Why the result was rejected: `result_data` is not JSON, or it breaks its category's [standard format](result_formats.md).
 
 ### 4. `SubmitVerification`
 Used exclusively by **Verifier plugins** to attach immutable verification stamps to existing producer hypotheses. Verifiers NEVER modify hypothesis scores or rankings.
@@ -71,43 +72,12 @@ Used exclusively by **Ranker plugins** to dynamically override the consensus sco
 
 ## Analysis Category Data Standards (`result_data`)
 
-To enable competition and consensus, tools in the same category must follow shared JSON schemas for the `result_data` field.
-
-### Category: `symbol_matching`
-Identifies the name of a function at a specific address.
-- **`item_key`**: Function start address (hex string).
-- **`result_data`**: A plain string representing the symbol name.
-- **Example**: `"main"`
-
-### Category: `cfg_generation`
-Recover the Control Flow Graph (CFG) of a binary.
-- **`item_key`**: Filename of the binary.
-- **`result_data`**: A dictionary containing `nodes` and `edges`.
-- **Example JSON**:
-  ```json
-  {
-    "nodes": [
-      {"id": "0x401000", "label": "main"},
-      {"id": "0x401020", "label": "0x401020"}
-    ],
-    "edges": [
-      {"source": "0x401000", "target": "0x401020"}
-    ]
-  }
-  ```
-
-### Category: `function_boundary`
-Identifies the start and end of functions.
-- **`item_key`**: Function start address (hex string).
-- **`result_data`**: A dictionary with boundary metadata.
-- **Example JSON**:
-  ```json
-  {
-    "end": "0x401045",
-    "size": 69,
-    "name_hint": "main"
-  }
-  ```
+The known categories (`function_boundary`, `cfg_generation`, `signature_matching`,
+`symbol_matching`, `equation_recovery`) have a standard format that the orchestrator
+enforces on every `PostResult`. In all of them the `item_key` is the function's entry
+address, and `result_data` is a JSON object whose *claim* decides which results are the
+same hypothesis. See **[Result formats](result_formats.md)**. Categories not listed there
+are free-form.
 
 ---
 

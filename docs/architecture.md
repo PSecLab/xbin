@@ -94,9 +94,10 @@ registering twice.
 **Consensus math & verification stamps** live in
 `XbinOrchestratorServicer.PostResult` / `SubmitVerification` / `UpdateRank` in `main.py`:
 
-- A hypothesis `id` is `sha256(sorted-json of data)[:12]` → identical data from different backends deduplicates producers. Initial hypothesis `score = confidence * weight`, where the weight is the backend's declared `weight` (see the manifest below); unknown backends fall back to `0.5`.
+- Known categories have a [standard result format](result_formats.md), checked on every post: the item key is the function's address (canonicalized, so spellings of one address meet on one item) and `data` carries a *claim*. A result that breaks it is rejected (`XBIN_SCHEMA_MODE=warn`: accepted and flagged).
+- A hypothesis `id` is `sha256(sorted-json of its claim)[:12]` → backends making the same claim, whatever their evidence, share one hypothesis as its `producers`. In a category with no standard the whole `data` is the claim. Initial hypothesis `score = confidence * weight`, where the weight is the backend's declared `weight` (see the manifest below); unknown backends fall back to `0.5`.
 - **Verifiers**: submit immutable stamps containing `target_id`, `verifier_name`, `verifier_version`, `verdict` (`PASS`/`FAIL`/`ABSTAIN`), optional `confidence`, `evidence`, and `timestamp`. Stamps are stored under `verifications` separately from `hypotheses` and never mutate hypothesis scores or ordering. Verification targets must be explicit immutable IDs (the `"TOP"` alias is rejected).
-- Status is `CONFLICTED` when the top two hypotheses differ in data and their score gap is `<= MARGIN_THRESHOLD` (0.05); otherwise `RESOLVED`.
+- Status is `CONFLICTED` when the top two hypotheses make different claims and their score gap is `<= MARGIN_THRESHOLD` (0.05); otherwise `RESOLVED`.
 - **Rankers**: are the only components allowed to modify hypothesis scores or ordering, via `update_rank`.
 
 ## Plugin system & Docker (the non-obvious part)

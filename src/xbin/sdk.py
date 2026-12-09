@@ -27,6 +27,11 @@ except Exception as e:
     import orchestrator_pb2
     import orchestrator_pb2_grpc
 
+try:
+    from xbin_orchestrator import standards as _standards
+except ImportError:
+    import standards as _standards
+
 @dataclass
 class Match:
     symbol: str
@@ -109,19 +114,26 @@ class Worker:
             print(f"[ERROR] Connection failed: {e}")
             return False
 
-    def post_result(self, item_key: str, data: Any, confidence: float, category: Optional[str] = None):
+    def post_result(self, item_key: Any, data: Any, confidence: float, category: Optional[str] = None) -> bool:
         # `category` defaults to the worker's own category, but a worker may post
         # to a different blackboard -- a tool that answers two questions at once
         # can contribute to both without registering twice.
         target_cat = category or self.category
+        if isinstance(item_key, int) and not isinstance(item_key, bool):
+            item_key = hex(item_key)      # known categories key by address
         try:
-            self._stub.PostResult(orchestrator_pb2.PostResultRequest(
-                analysis_type=target_cat, item_key=item_key,
+            resp = self._stub.PostResult(orchestrator_pb2.PostResultRequest(
+                analysis_type=target_cat, item_key=str(item_key),
                 result_data=json.dumps(data), confidence=confidence, backend_name=self.name
             ))
-            print(f"[>] Result posted for {item_key} in {target_cat} (Conf: {confidence})")
         except Exception as e:
             print(f"[ERROR] Post failed for {item_key}: {e}")
+            return False
+        if not resp.accepted:
+            print(f"[ERROR] Result for {target_cat}/{item_key} rejected: {resp.error_message}")
+            return False
+        print(f"[>] Result posted for {item_key} in {target_cat} (Conf: {confidence})")
+        return True
 
     def submit_verification(self, target_id: str, verdict: str, confidence: Optional[float] = None,
                             evidence: Optional[str] = None, item_key: Optional[str] = None,
@@ -301,11 +313,24 @@ def start_worker():
     else:
         print("[ERROR] No plugin defined. Use @xbin.plugin.")
 
-def post_result(item_key: str, data: Any, confidence: float, category: Optional[str] = None):
+def post_result(item_key: Any, data: Any, confidence: float, category: Optional[str] = None) -> bool:
+    """Post a hypothesis. ``item_key`` may be an int address. Returns False if
+    it was not accepted -- in a known category, because ``data`` breaks the
+    category's standard format (see ``check_result``); the reason is printed."""
     if _current_worker:
-        _current_worker.post_result(item_key, data, confidence, category)
-    else:
-        print("[ERROR] No active worker. Call @xbin.plugin first.")
+        return _current_worker.post_result(item_key, data, confidence, category)
+    print("[ERROR] No active worker. Call @xbin.plugin first.")
+    return False
+
+def canonical_address(value) -> Optional[str]:
+    """The standard spelling of an address (``0x401000``), or None."""
+    return _standards.canonical_address(value)
+
+def check_result(category: str, item_key: Any, data: Any) -> list:
+    """What the orchestrator would object to in this result: a list of
+    problems, empty when it meets the category's standard format (or the
+    category has none). Useful in a plugin's own tests."""
+    return _standards.normalize(category, item_key, data)[2]
 
 def submit_verification(target_id: str, verdict: str, confidence: Optional[float] = None,
                         evidence: Optional[str] = None, item_key: Optional[str] = None,

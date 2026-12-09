@@ -17,6 +17,7 @@ Traditional binary analysis tools are often isolated silos. **xbin** changes thi
 ## 🚀 Features
 
 - **Multi-Analysis Support**: Separate blackboards for `symbol_matching`, `cfg_generation`, `decompilation`, and more.
+- **Standard result formats**: in the known analyses (function boundaries, CFGs, signature/symbol matching, equation recovery) every tool keys results by function address and states its claim the same way, so results from different tools line up and agreeing tools reinforce one hypothesis. The orchestrator enforces it. See [Result formats](docs/result_formats.md).
 - **The Triad Architecture**: Build tools as **Producers** (Analyzers), **Verifiers** (Validators), or **Judges** (Rankers).
 - **Consensus Visualizer**: Interactive Cytoscape.js graphs that show "vouches" (which tools agreed on which node/edge), checkmarks for verified results, and the active Ranker algorithm.
 - **Reactive SDK**: A class-based Python SDK that abstracts away all gRPC/Docker boilerplate.
@@ -109,8 +110,9 @@ import xbin
 @xbin.plugin(name="my_analyzer", category="symbol_matching")
 class MyAnalyzer:
     def on_new_binary(self, binary_path, requested_goals):
-        from xbin.sdk import _current_worker
-        _current_worker.post_result(item_key="0x401000", data="main", confidence=0.9)
+        # Known categories have a standard format: key by function address,
+        # name the function in `known_function` (docs/result_formats.md).
+        xbin.post_result(item_key=0x401000, data={"known_function": "main"}, confidence=0.9)
 
 if __name__ == "__main__":
     xbin.start_worker()
@@ -187,7 +189,7 @@ Defined in `orchestrator.proto`:
 ```protobuf
 message PostResultRequest {
   string analysis_type = 1; // e.g. "cfg_generation"
-  string item_key      = 2; // Unique identifier for the subject (e.g. filename)
+  string item_key      = 2; // The subject: a function address in the known categories
   string result_data   = 3; // JSON-encoded analysis payload
   float confidence     = 4; // 0.0 to 1.0
   string backend_name  = 5; // e.g. "angr_cfg"

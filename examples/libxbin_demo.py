@@ -59,7 +59,8 @@ def main():
     for item_key, item in cfg_bb.items():
         print(f"    - Target '{item_key}': {len(item.hypotheses)} hypothesis/hypotheses")
     
-    target_key = "sample.elf" if "sample.elf" in cfg_bb else (boundaries[0].addr if boundaries else "sample.elf")
+    # One graph per function, keyed by its entry address (the standard format).
+    target_key = next(iter(cfg_bb), boundaries[0].addr if boundaries else "0x0")
     print(f"\n[*] Fetching Consensus CFG Graph for '{target_key}'...")
     cfg = client.get_cfg(target_key)
     print(f"  - Total CFG Basic Block Nodes: {len(cfg.nodes)}")

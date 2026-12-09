@@ -13,7 +13,7 @@ def wait_for_key(redis_client, key, timeout=2.0):
     return None
 
 def test_analyzer_submission(clean_redis):
-    cat = 'signature_matching'
+    cat = 'custom_analysis'  # no standard format: free-form data is accepted
     item = '0x1000'
     
     analyzer = Worker(name='test_analyzer', category=cat, version='1.0')
@@ -29,7 +29,7 @@ def test_analyzer_submission(clean_redis):
     assert state['hypotheses'][0]['score'] == 0.5  # 1.0 conf * 0.5 default weight
 
 def test_verifier_stamping(clean_redis):
-    cat = 'signature_matching'
+    cat = 'custom_analysis'  # no standard format: free-form data is accepted
     item = '0x1001'
     
     # 1. Setup Analyzer
@@ -59,7 +59,7 @@ def test_verifier_stamping(clean_redis):
     assert state['hypotheses'][0]['score'] == initial_score
 
 def test_ranker_update(clean_redis):
-    cat = 'signature_matching'
+    cat = 'custom_analysis'  # no standard format: free-form data is accepted
     item = '0x1002'
     
     # 1. Submit initial result

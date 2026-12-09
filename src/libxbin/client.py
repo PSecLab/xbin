@@ -269,6 +269,9 @@ class XbinClient:
                         data=h.get("data", {}),
                         verifications=verifications,
                         validators=validators,
+                        producers=h.get("producers") or [h.get("backend", "unknown")],
+                        schema_errors=h.get("schema_errors") or [],
+                        schema_warnings=h.get("schema_warnings") or [],
                     )
                 )
 
@@ -283,8 +286,15 @@ class XbinClient:
 
         return parsed
 
+    def get_standards(self) -> Dict[str, Any]:
+        """The standard result formats of the known categories (item key,
+        fields, and what makes two results the same claim), as the
+        orchestrator enforces them. See docs/result_formats.md."""
+        return self._request("GET", "/api/v1/standards")
+
     def get_cfg(self, item_key: str) -> ConsensusCFG:
-        """Fetch consensus Control Flow Graph for a function or item key."""
+        """Fetch the consensus control-flow graph of the function at
+        ``item_key`` (its entry address; any spelling, e.g. ``0x00401000``)."""
         try:
             data = self._request("GET", f"/api/v1/blackboard/cfg_generation/{item_key}/consensus")
         except APIError as e:

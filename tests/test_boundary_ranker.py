@@ -37,7 +37,7 @@ def _producer(name):
 
 def test_ranker_promotes_verified_hypothesis(clean_redis):
     r = clean_redis
-    item = "0x00401000"
+    item = "0x401000"
     _producer("radare_boundaries").post_result(item, {"start": "0x401000", "size": 40}, 1.0)  # 0.85
     _producer("angr_boundaries").post_result(item, {"start": "0x401000", "size": 64}, 1.0)    # 0.90
     st = _state(r, item)
@@ -57,6 +57,10 @@ def test_ranker_promotes_verified_hypothesis(clean_redis):
         v = Worker(name=name, category=CAT, version="1.0", is_validator=True)
         assert v.register() is True
         assert v.submit_verification(target_id=radare["id"], verdict="PASS", item_key=item) is True
+
+    # A verifier stamping the same hypothesis again (e.g. when another producer
+    # joins it) is still one verifier.
+    assert v.submit_verification(target_id=radare["id"], verdict="PASS", item_key=item) is True
 
     ranker.on_update(CAT, item, None, st["hypotheses"][0])   # verification-triggered event
     st = _state(r, item)

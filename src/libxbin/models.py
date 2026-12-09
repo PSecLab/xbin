@@ -42,6 +42,12 @@ class Hypothesis:
     verifications: List[VerificationStamp] = field(default_factory=list)
     # Names of the verifiers that stamped this hypothesis PASS.
     validators: List[str] = field(default_factory=list)
+    # Every backend that posted this claim; ``backend`` is the first of them.
+    producers: List[str] = field(default_factory=list)
+    # Where ``data`` breaks its category's standard format: ``schema_errors``
+    # only appear when the orchestrator runs with XBIN_SCHEMA_MODE=warn.
+    schema_errors: List[str] = field(default_factory=list)
+    schema_warnings: List[str] = field(default_factory=list)
 
 @dataclass
 class BlackboardItem:

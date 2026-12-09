@@ -30,7 +30,7 @@ def _wait_for_state(redis_client, cat, item_key, timeout=3.0):
 
 def test_verification_stamp_does_not_change_score(clean_redis):
     cat = SIG
-    item = "0x00010000"
+    item = "0x10000"
 
     analyzer = Worker(name="fid", category=cat, version="1.0")
     assert analyzer.register() is True
@@ -61,7 +61,7 @@ def test_verification_stamp_does_not_change_score(clean_redis):
 
 def test_stamps_are_preserved_and_queryable(clean_redis):
     cat = SIG
-    item = "0x00020000"
+    item = "0x20000"
 
     analyzer = Worker(name="fid", category=cat, version="1.0")
     analyzer.register()
@@ -102,7 +102,7 @@ def test_stamps_are_preserved_and_queryable(clean_redis):
 
 def test_only_ranker_execution_changes_ranking(clean_redis):
     cat = SIG
-    item = "0x00030000"
+    item = "0x30000"
 
     # Post H1 (score 0.5 - unknown backend) and H2 (score 1.0 - fid)
     _post_worker = Worker(name="radare2", category=cat, version="1.0")
@@ -143,7 +143,7 @@ def test_only_ranker_execution_changes_ranking(clean_redis):
 
 def test_multiple_verifiers_stamp_independently(clean_redis):
     cat = SIG
-    item = "0x00040000"
+    item = "0x40000"
 
     analyzer = Worker(name="fid", category=cat, version="1.0")
     analyzer.register()
@@ -177,7 +177,7 @@ def test_multiple_verifiers_stamp_independently(clean_redis):
 
 def test_fail_and_abstain_stamps_supported(clean_redis):
     cat = SIG
-    item = "0x00050000"
+    item = "0x50000"
 
     analyzer = Worker(name="fid", category=cat, version="1.0")
     analyzer.register()
@@ -206,7 +206,7 @@ def test_fail_and_abstain_stamps_supported(clean_redis):
 
 def test_verification_rejects_top_alias_and_invalid_target(clean_redis):
     cat = SIG
-    item = "0x00060000"
+    item = "0x60000"
 
     analyzer = Worker(name="fid", category=cat, version="1.0")
     analyzer.register()
@@ -227,7 +227,7 @@ def test_verification_rejects_top_alias_and_invalid_target(clean_redis):
 
 def test_verification_rejects_invalid_verdict(clean_redis):
     cat = SIG
-    item = "0x00070000"
+    item = "0x70000"
 
     analyzer = Worker(name="fid", category=cat, version="1.0")
     analyzer.register()

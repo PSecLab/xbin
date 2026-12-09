@@ -3,6 +3,24 @@ import time
 import traceback
 import xbin
 
+def _function_graph(agfj, entry):
+    """``{nodes, edges}`` from radare2's ``agfj`` output for one function, or None."""
+    graph = (agfj or [None])[0] if isinstance(agfj, list) else agfj
+    blocks = (graph or {}).get("blocks") or []
+    if not any(b.get("offset") == entry for b in blocks):
+        return None
+    nodes, edges = [], []
+    for b in blocks:
+        nodes.append({"id": hex(b["offset"]), "size": b.get("size", 0)})
+        if "jump" in b:   # taken branch, or the only successor
+            nxt = b["offset"] + b.get("size", 0)
+            edges.append({"source": hex(b["offset"]), "target": hex(b["jump"]),
+                          "type": "fallthrough" if "fail" not in b and b["jump"] == nxt else "jump"})
+        if "fail" in b:   # the not-taken side of a conditional branch
+            edges.append({"source": hex(b["offset"]), "target": hex(b["fail"]), "type": "fallthrough"})
+    return {"nodes": nodes, "edges": edges}
+
+
 @xbin.plugin(
     name="radare_cfg",
     category="cfg_generation",
@@ -22,47 +40,21 @@ class RadareWorker:
         start_time = time.time()
         
         try:
-            print(f"[*] Opening {binary_path} with r2pipe (no relocs)...")
-            r2 = r2pipe.open(binary_path, flags=['-n'])
+            r2 = r2pipe.open(binary_path)  # load headers: link-time addresses, not file offsets
             
             print("[*] Running standard analysis (aa)...")
             r2.cmd("aa")
             
-            print("[*] Requesting full binary graph (agj)...")
-            raw_graphs = r2.cmdj("agj")
-            
-            nodes = []
-            edges = []
-            seen_nodes = set()
-            
-            if not raw_graphs:
-                print("[-] No graph data recovered by Radare.")
-                return
-
-            print(f"[*] Normalizing graphs for {len(raw_graphs)} functions...")
-            
-            for graph in raw_graphs:
-                for block in graph.get('blocks', []):
-                    node_id = hex(block['offset'])
-                    if node_id not in seen_nodes:
-                        nodes.append({"id": node_id, "label": node_id})
-                        seen_nodes.add(node_id)
-                    
-                    if 'jump' in block:
-                        edges.append({"source": node_id, "target": hex(block['jump'])})
-                    if 'fail' in block:
-                        edges.append({"source": node_id, "target": hex(block['fail'])})
-            
-            print(f"[+] Recovered {len(nodes)} unique blocks and {len(edges)} transitions.")
-            print(f"[+] Total analysis time: {time.time() - start_time:.2f}s")
-            
-            print(f"[*] Posting consensus-ready results for '{filename}'...")
-            xbin.post_result(
-                item_key=filename,
-                data={"nodes": nodes, "edges": edges},
-                confidence=0.85
-            )
-            print(f"[SUCCESS] Radare2 analysis complete for {filename}")
+            # One graph per function, keyed by its entry address (the standard
+            # cfg_generation format), so tools' graphs of a function compete.
+            functions = r2.cmdj("aflj") or []
+            posted = 0
+            for func in functions:
+                graph = _function_graph(r2.cmdj(f"agfj @ {func['offset']}"), func["offset"])
+                if graph and xbin.post_result(item_key=func["offset"], data=graph, confidence=0.85):
+                    posted += 1
+            print(f"[+] Posted the CFGs of {posted}/{len(functions)} functions for '{filename}' "
+                  f"in {time.time() - start_time:.2f}s")
             r2.quit()
             
         except Exception as e:
@@ -70,7 +62,7 @@ class RadareWorker:
             traceback.print_exc()
 
     def on_update(self, category, item_key, new_hypothesis, top_hypothesis):
-        if category == "cfg_generation":
+        if category == "cfg_generation" and new_hypothesis:   # None for stamp events
             print(f"[*] Observed CFG update for {item_key} from {new_hypothesis.get('backend')} (Score: {new_hypothesis.get('score')})")
 
 if __name__ == "__main__":

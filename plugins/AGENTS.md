@@ -90,7 +90,7 @@ Read by [`src/xbin_orchestrator/plugin_manifest.py`](../src/xbin_orchestrator/pl
 
 ## The Triad
 
-- **Analyzer/Producer** — `on_new_binary(binary_path, requested_goals)` → `xbin.post_result(item_key, data, confidence)`
+- **Analyzer/Producer** — `on_new_binary(binary_path, requested_goals)` → `xbin.post_result(item_key, data, confidence)`. In a known category, follow its [standard result format](../docs/result_formats.md): key by the function's link-time address, put the claim in the standard field, extras alongside. A result that breaks it is rejected (`post_result` returns `False` and prints why); `xbin.check_result(...)` runs the same check in a plugin's own tests.
 - **Verifier** (`is_validator=True`) — `on_update(...)` → `xbin.submit_verification(target_id, verdict, ...)`. Attaches an immutable `PASS`/`FAIL`/`ABSTAIN` stamp; **never** changes scores. The target must be an explicit hypothesis id (the `"TOP"` alias is rejected).
 - **Ranker** (`is_ranker=True`) — `on_update(...)` → `xbin.update_rank(item_key, target_id, new_score)`. The only role allowed to set scores or ordering.
 

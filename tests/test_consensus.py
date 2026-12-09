@@ -38,26 +38,26 @@ def _post(name, cat, item, data, conf, is_validator=False, is_ranker=False):
 
 def test_backend_weights(clean_redis):
     r = clean_redis
-    _post("fid", SIG, None, None, None).post_result("0x00000100", {"known_function": "memcpy"}, 1.0)
-    _post("bind_se", SIG, None, None, None).post_result("0x00000200", {"known_function": "memcpy"}, 1.0)
-    _post("radare2", SIG, None, None, None).post_result("0x00000300", {"known_function": "memcpy"}, 1.0)  # unknown backend
+    _post("fid", SIG, None, None, None).post_result("0x100", {"known_function": "memcpy"}, 1.0)
+    _post("bind_se", SIG, None, None, None).post_result("0x200", {"known_function": "memcpy"}, 1.0)
+    _post("radare2", SIG, None, None, None).post_result("0x300", {"known_function": "memcpy"}, 1.0)  # unknown backend
 
-    assert _state(r, SIG, "0x00000100")["hypotheses"][0]["score"] == 1.0    # fid 1.0
-    assert _state(r, SIG, "0x00000200")["hypotheses"][0]["score"] == 0.85   # bind_se 0.85
-    assert _state(r, SIG, "0x00000300")["hypotheses"][0]["score"] == 0.5    # unknown fallback
+    assert _state(r, SIG, "0x100")["hypotheses"][0]["score"] == 1.0    # fid 1.0
+    assert _state(r, SIG, "0x200")["hypotheses"][0]["score"] == 0.85   # bind_se 0.85
+    assert _state(r, SIG, "0x300")["hypotheses"][0]["score"] == 0.5    # unknown fallback
 
 
 def test_resolved_single_source(clean_redis):
     r = clean_redis
-    _post("fid", SIG, None, None, None).post_result("0x00001000", {"known_function": "foo"}, 1.0)
-    st = _state(r, SIG, "0x00001000")
+    _post("fid", SIG, None, None, None).post_result("0x1000", {"known_function": "foo"}, 1.0)
+    st = _state(r, SIG, "0x1000")
     assert st["status"] == "RESOLVED"
     assert len(st["hypotheses"]) == 1
 
 
 def test_conflicted_within_margin(clean_redis):
     r = clean_redis
-    item = "0x00002000"
+    item = "0x2000"
     # gap 0.03 is comfortably <= MARGIN_THRESHOLD (0.05). (A gap of exactly 0.05
     # is a float-representation boundary and deliberately avoided here.)
     _post("fid", SIG, None, None, None).post_result(item, {"known_function": "foo"}, 0.98)       # 0.98
@@ -70,7 +70,7 @@ def test_conflicted_within_margin(clean_redis):
 
 def test_resolved_outside_margin(clean_redis):
     r = clean_redis
-    item = "0x00003000"
+    item = "0x3000"
     _post("fid", SIG, None, None, None).post_result(item, {"known_function": "foo"}, 1.0)       # 1.0
     _post("bind_se", SIG, None, None, None).post_result(item, {"known_function": "bar"}, 0.5)   # 0.425, gap 0.575
     st = _state(r, SIG, item)
@@ -79,7 +79,7 @@ def test_resolved_outside_margin(clean_redis):
 
 def test_producer_dedup(clean_redis):
     r = clean_redis
-    item = "0x00004000"
+    item = "0x4000"
     data = {"known_function": "crc32"}
     _post("fid", SIG, None, None, None).post_result(item, data, 1.0)       # score 1.0
     _post("ghidriff", SIG, None, None, None).post_result(item, dict(data), 1.0)  # identical -> deduplicated
@@ -93,7 +93,7 @@ def test_producer_dedup(clean_redis):
 
 def test_self_dedup_ignored(clean_redis):
     r = clean_redis
-    item = "0x00005000"
+    item = "0x5000"
     data = {"known_function": "crc32"}
     w = _post("fid", SIG, None, None, None)
     w.post_result(item, data, 1.0)
@@ -106,7 +106,7 @@ def test_self_dedup_ignored(clean_redis):
 
 def test_verifier_stamp_does_not_change_score(clean_redis):
     r = clean_redis
-    item = "0x00006000"
+    item = "0x6000"
     _post("fid", SIG, None, None, None).post_result(item, {"known_function": "foo"}, 1.0)  # 1.0
     verifier = _post("cross_checker", SIG, None, None, None, is_validator=True)
     st = _state(r, SIG, item)
@@ -123,7 +123,7 @@ def test_verifier_stamp_does_not_change_score(clean_redis):
 
 def test_ranker_override(clean_redis):
     r = clean_redis
-    item = "0x00007000"
+    item = "0x7000"
     _post("fid", SIG, None, None, None).post_result(item, {"known_function": "foo"}, 0.98)       # 0.98
     _post("ghidriff", SIG, None, None, None).post_result(item, {"known_function": "bar"}, 1.0)   # 0.95 -> CONFLICTED
     st = _state(r, SIG, item)
@@ -141,7 +141,7 @@ def test_ranker_override(clean_redis):
 
 def test_two_categories_isolated(clean_redis):
     r = clean_redis
-    item = "0x00008000"
+    item = "0x8000"
     w = _post("bind_se", EQ, None, None, None)
     w.post_result(item, {"known_function": "sqrtf"}, 1.0, category=SIG)                 # identity cross-post
     w.post_result(item, {"recovered_expression": "x*x"}, 1.0, category=EQ)             # semantic
@@ -160,7 +160,7 @@ def test_concurrent_posts_to_one_item_are_not_lost(clean_redis):
     from concurrent.futures import ThreadPoolExecutor
 
     r = clean_redis
-    item = "0x00009000"
+    item = "0x9000"
     n = 24
     workers = [_post(f"racer_{i}", SIG, None, None, None) for i in range(n)]
     barrier = threading.Barrier(n)

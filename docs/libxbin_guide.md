@@ -105,7 +105,8 @@ client.bulk_start("function_boundary")
 | `client.analyze(path, goals=..., ...)` | Submits a binary for analysis and returns an `AnalysisJob` |
 | `job.wait_for_results(timeout=60)` | Blocks until results populate on blackboard |
 | `client.get_blackboard(category)` | Returns a dictionary of `BlackboardItem` objects for a category |
-| `client.get_cfg(item_key)` | Returns `ConsensusCFG` with nodes & edges |
+| `client.get_cfg(item_key)` | Returns `ConsensusCFG` with nodes & edges of the function at `item_key` (one graph per function) |
+| `client.get_standards()` | Returns the known categories' [standard result formats](result_formats.md) as the orchestrator enforces them |
 | `client.get_function_boundaries()` | Returns a list of sorted `FunctionBoundary` objects |
 | `client.get_summary(category, item_key)` | Returns a human-readable summary: the LLM's answer to the producer's declared prompt, else its declared headline |
 | `client.get_display(category, item_key)` | Returns an `ItemDisplay`: the headline, and per hypothesis the labelled fields its producer declared plus the stamps on it |

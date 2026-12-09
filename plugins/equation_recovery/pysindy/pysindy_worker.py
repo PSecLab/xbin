@@ -83,7 +83,7 @@ class PysindyPlugin:
                           else (float(r2) if isinstance(r2, (int, float)) and 0.0 <= r2 <= 1.0
                                 else 0.5))
             xbin.post_result(
-                item_key=f"0x{addr:08x}",
+                item_key=addr,
                 data={
                     "recovered_expression": eq,
                     "explanation": (f"pysindy recovered: {eq} "

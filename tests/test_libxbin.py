@@ -129,7 +129,7 @@ def test_client_attaches_item_level_stamps(orchestrator_server, rest_base, clean
     """The orchestrator stores stamps on the item, keyed by target_id. The
     client must attach each to its target hypothesis, not look on the hypothesis."""
     from xbin.sdk import Worker
-    cat, item = "function_boundary", "0x00402000"
+    cat, item = "function_boundary", "0x402000"
     producer = Worker(name="some_producer", category=cat, version="1.0")
     assert producer.register() is True
     producer.post_result(item, {"start": item, "size": 32}, 1.0)

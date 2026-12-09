@@ -32,14 +32,15 @@ class HelloMatcher:
         size = os.path.getsize(binary_path) if os.path.exists(binary_path) else 0
         print(f"[hello] analyzing {binary_path} ({size} bytes)")
 
-        # Item keys identify the subject of a hypothesis. Tools in one category
-        # must agree on the convention so their results line up side by side --
-        # here, function addresses formatted as 0x%08x.
-        for offset in (0x1000, 0x2000, 0x3000):
-            item_key = f"0x{offset:08x}"
+        # symbol_matching has a standard format (docs/result_formats.md): the
+        # item key is the function's address -- an int is fine, the orchestrator
+        # canonicalizes it -- and data names the function. A result that breaks
+        # the format is rejected and post_result returns False, printing why.
+        # xbin.check_result(category, item_key, data) runs the same check locally.
+        for addr in (0x1000, 0x2000, 0x3000):
             xbin.post_result(
-                item_key=item_key,
-                data={"known_function": f"hello_func_{offset:x}"},
+                item_key=addr,
+                data={"known_function": f"hello_func_{addr:x}", "library": "hello"},
                 confidence=0.5,
             )
         print("[hello] posted 3 hypotheses")

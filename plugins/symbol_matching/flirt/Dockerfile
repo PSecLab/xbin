@@ -2,7 +2,7 @@ FROM python:3.11-slim
 WORKDIR /app
 
 RUN apt-get update && apt-get install -y git && rm -rf /var/lib/apt/lists/*
-RUN pip install --no-cache-dir python-flirt requests
+RUN pip install --no-cache-dir python-flirt requests pyelftools pefile
 
 COPY pyproject.toml README.md ./
 COPY src ./src

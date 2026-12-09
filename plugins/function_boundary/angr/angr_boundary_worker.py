@@ -23,10 +23,18 @@ class AngrBoundaryWorker:
             print("[*] Running CFGFast to recover boundaries...")
             cfg = proj.analyses.CFGFast()
             
+            # xbin keys results by link-time address (the binary's own header
+            # addresses; 0-based for position-independent code). angr maps such
+            # binaries elsewhere, so undo its move.
+            main = proj.loader.main_object
+            delta = main.mapped_base - main.linked_base
             count = 0
             for addr, func in cfg.kb.functions.items():
+                if func.is_simprocedure or func.is_syscall or not main.contains_addr(addr):
+                    continue  # stubs for imports, not code in this binary
+                addr -= delta
                 xbin.post_result(
-                    item_key=hex(addr),
+                    item_key=addr,
                     data={
                         "end": hex(addr + func.size),
                         "size": func.size,

@@ -32,14 +32,22 @@ State and event bus in one. Key conventions:
 
 In `XbinOrchestratorServicer.PostResult` / `SubmitVerification` / `UpdateRank`:
 
-- Hypothesis `id` = `sha256(sorted-json of data)[:12]`, so identical data from different backends deduplicates onto one hypothesis.
+- Known categories have a standard result format, defined once in
+  `standards.py` (docs: `docs/result_formats.md`) and enforced in `PostResult`:
+  canonical address item keys, checked fields, and a *claim*.
+- Hypothesis `id` = `sha256(sorted-json of the claim)[:12]`
+  (`standards.hypothesis_id`), so backends making the same claim deduplicate
+  onto one hypothesis as its `producers`, however their evidence differs.
+- Item keys in known categories are canonical (`0x401000`). Every handler that
+  takes an item key from outside -- gRPC or REST -- passes it through
+  `_canonical_item_key` before building the Redis key.
 - `score = confidence * BACKEND_WEIGHTS.get(backend_name, DEFAULT_WEIGHT)`.
   **`BACKEND_WEIGHTS` is built from the plugin manifests**, not written here —
   `refresh_backend_weights()` rebuilds it from every discovered plugin's
   `xbin-plugin.toml`, with `XBIN_BACKEND_WEIGHTS` (JSON) as an operator override.
   Never add a literal entry.
-- Status is `CONFLICTED` when the top two hypotheses differ in data and their
-  score gap is `<= MARGIN_THRESHOLD` (0.05); otherwise `RESOLVED`.
+- Status is `CONFLICTED` when the top two hypotheses make different claims and
+  their score gap is `<= MARGIN_THRESHOLD` (0.05); otherwise `RESOLVED`.
 - Verifiers attach immutable stamps and never touch scores. Rankers are the only
   thing allowed to set a score or reorder.
 - Every write to an `xbin:bb:` item is a read-modify-write of one JSON blob on a
@@ -86,10 +94,13 @@ wrong data.
   local server. Everything LLM goes through it -- the core's own `/summary`
   calls included -- so it shares one queue and one usage count. `preflight.py`
   keeps a stdlib-only copy of the config reading; keep the two in step.
-- **No `result_data` field names in the core.** How a result reads (headline,
-  LLM prompt, detail labels) is declared by plugins under
-  `[display.<category>]` and rendered by `display.py`. Reach for a declaration,
-  not a `data.get("some_field")`.
+- **`result_data` field names live in one place: `standards.py`.** It defines
+  the known categories' formats -- analyses, never tools. Nothing else in the
+  core reads a field by name: how a result reads (headline, LLM prompt, detail
+  labels) is declared by plugins under `[display.<category>]` and rendered by
+  `display.py`. Reach for a declaration, not a `data.get("some_field")`.
+- **`standards.py` is stdlib-only and ships in every plugin image** (the SDK
+  imports it for `xbin.check_result`). Keep it that way.
 - **Redis is self-managed**: if none is running and the orchestrator is not
   inside Docker, it `docker run`s `xbin-redis`.
 - **Discovery precedence** is manifest > `@xbin.plugin` decorator regex >

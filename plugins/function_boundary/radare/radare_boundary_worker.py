@@ -18,7 +18,7 @@ class RadareBoundaryWorker:
         
         try:
             import r2pipe
-            r2 = r2pipe.open(binary_path, flags=['-n'])
+            r2 = r2pipe.open(binary_path)  # load headers: link-time addresses, not file offsets
             
             print("[*] Running standard analysis (aa)...")
             r2.cmd("aa")

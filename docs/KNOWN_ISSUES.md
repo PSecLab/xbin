@@ -21,6 +21,18 @@ Redis.
 
 ## Fixed
 
+### No shared result format: tools in one category did not meet — FIXED
+
+Each tool chose its own item keys and payloads. The same function was spelled
+`0x401000` by one tool and `0x00401000` by another, or keyed by filename or file
+offset, so their results never landed on the same item. A hypothesis was the
+hash of the whole payload, so two tools naming the same function with different
+evidence became two competing hypotheses, and with close scores the item showed
+CONFLICTED although they agreed. The known categories now have a standard
+format (`docs/result_formats.md`, `src/xbin_orchestrator/standards.py`),
+enforced on every post. Item keys are canonical link-time addresses, and a
+hypothesis is identified by its claim alone.
+
 ### Category `result_data` fields hardcoded in the core — FIXED
 
 The results-table headline, the `/summary` LLM prompts and the details view
@@ -80,4 +92,13 @@ manifest-declared `[[mounts]]` cache dir.
 
 ## Open
 
-None currently tracked against the core.
+### Agreement does not raise a hypothesis's score
+
+When a second tool makes the same claim it is added to the hypothesis's
+`producers`, but the score stays the first producer's `confidence * weight`.
+Agreement is visible (producers, status), and a ranker can act on it, but the
+baseline consensus math does not reward it. Since claim-based ids (above)
+merge far more results than exact-payload ids did, this matters more than it
+used to. Deciding how agreement should score, and whether the stored evidence
+should keep each producer's own payload rather than only the first, is a
+consensus-model change that has not been made.

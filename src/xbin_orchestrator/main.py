@@ -38,11 +38,13 @@ try:
                                  manifest_llm, manifest_mounts, manifest_shm_size, read_manifest)
     import display
     import llm
+    import standards
 except ImportError:
     from .plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, collect_display_specs,
                                   manifest_llm, manifest_mounts, manifest_shm_size, read_manifest)
     from . import display
     from . import llm
+    from . import standards
 
 # ==========================================
 # CONFIGURATION
@@ -123,12 +125,19 @@ def refresh_backend_weights(fallback_names=None):
 
 MARGIN_THRESHOLD = 0.05
 
+# How results that break their category's standard format (standards.py) are
+# handled: "strict" rejects them and tells the plugin why; "warn" accepts them
+# and records the problems on the hypothesis (`schema_errors`).
+SCHEMA_MODE = "warn" if os.getenv("XBIN_SCHEMA_MODE", "strict").strip().lower() == "warn" else "strict"
+
 def _consensus_status(hypotheses):
-    """CONFLICTED when the top two hypotheses differ in data and their score gap
-    is within MARGIN_THRESHOLD; otherwise RESOLVED. Expects score-descending order."""
+    """CONFLICTED when the top two hypotheses make different claims and their
+    score gap is within MARGIN_THRESHOLD; otherwise RESOLVED. A hypothesis id is
+    the hash of its claim (standards.claim), so distinct ids mean distinct
+    claims. Expects score-descending order."""
     if len(hypotheses) > 1:
         top, runner_up = hypotheses[0], hypotheses[1]
-        if top["data"] != runner_up["data"] and (top["score"] - runner_up["score"]) <= MARGIN_THRESHOLD:
+        if top["id"] != runner_up["id"] and (top["score"] - runner_up["score"]) <= MARGIN_THRESHOLD:
             return "CONFLICTED"
     return "RESOLVED"
 
@@ -148,6 +157,13 @@ def _item_lock(bb_key):
         if lock is None:
             lock = _item_locks[bb_key] = threading.Lock()
         return lock
+
+def _canonical_item_key(category, item_key):
+    """The blackboard key for ``item_key``: canonical address form in a
+    category with a standard format, unchanged otherwise."""
+    if category in standards.CATEGORIES:
+        return standards.canonical_address(item_key) or item_key
+    return item_key
 
 def _result_preview(data, limit=60):
     """Short, schema-agnostic rendering of a result payload for the system log."""
@@ -743,6 +759,11 @@ def shutdown_backend():
     threading.Thread(target=kill_server).start()
     return {"status": "shutting_down"}
 
+@app.get("/api/v1/standards")
+def get_standards():
+    """The standard result formats of the known analysis categories."""
+    return standards.describe()
+
 @app.get("/api/v1/blackboard/{analysis_type}/audit")
 def get_blackboard_audit(analysis_type: str):
     cat = analysis_type.strip(); audit_key = f"xbin:bb_logs:{cat}"; logs = r.lrange(audit_key, 0, -1)
@@ -776,6 +797,7 @@ def get_blackboard_category(analysis_type: str):
 
 @app.get("/api/v1/blackboard/{analysis_type}/{item_key}")
 def get_blackboard_item(analysis_type: str, item_key: str):
+    item_key = _canonical_item_key(analysis_type.strip(), item_key)
     cat = analysis_type.strip()
     state_str = r.get(f"xbin:bb:{cat}:{item_key}")
     if not state_str:
@@ -785,6 +807,7 @@ def get_blackboard_item(analysis_type: str, item_key: str):
 
 @app.get("/api/v1/blackboard/{analysis_type}/{item_key}/summary")
 def get_result_summary(analysis_type: str, item_key: str):
+    item_key = _canonical_item_key(analysis_type.strip(), item_key)
     """Send the top hypothesis through the LLM endpoint using the prompt its
     producer declared ([display.<category>].prompt). Cached per hypothesis id;
     without a declared prompt, or if the endpoint fails, returns the headline.
@@ -817,6 +840,7 @@ def get_result_summary(analysis_type: str, item_key: str):
 
 @app.get("/api/v1/blackboard/{analysis_type}/{item_key}/display")
 def get_item_display(analysis_type: str, item_key: str):
+    item_key = _canonical_item_key(analysis_type.strip(), item_key)
     """Everything the details view shows for one item, rendered from the
     producing plugins' [display.<category>] declarations: the headline, and per
     hypothesis its scores, labelled detail fields and verification stamps."""
@@ -842,19 +866,23 @@ def get_item_display(analysis_type: str, item_key: str):
 
 @app.get("/api/v1/blackboard/{analysis_type}/{item_key}/consensus")
 def get_consensus(analysis_type: str, item_key: str):
+    item_key = _canonical_item_key(analysis_type.strip(), item_key)
     state_str = r.get(f"xbin:bb:{analysis_type.strip()}:{item_key}")
     if not state_str: raise HTTPException(status_code=404)
     state = json.loads(state_str); consensus = {"nodes": {}, "edges": {}}
     for hyp in state["hypotheses"]:
-        backend = hyp["backend"]; confidence = hyp.get("raw_conf", 1.0); data = hyp["data"]
-        for node in data.get("nodes", []):
-            nid = node["id"]
-            if nid not in consensus["nodes"]: consensus["nodes"][nid] = {"label": node.get("label", nid), "vouches": []}
-            consensus["nodes"][nid]["vouches"].append({"backend": backend, "confidence": confidence})
-        for edge in data.get("edges", []):
-            eid = f"{edge['source']}->{edge['target']}"
-            if eid not in consensus["edges"]: consensus["edges"][eid] = {"source": edge["source"], "target": edge["target"], "vouches": []}
-            consensus["edges"][eid]["vouches"].append({"backend": backend, "confidence": confidence})
+        confidence = hyp.get("raw_conf", 1.0); data = hyp["data"]
+        if not isinstance(data, dict): continue
+        # Every tool that made this claim vouches for its graph, not just the first.
+        for backend in hyp.get("producers") or [hyp["backend"]]:
+            for node in data.get("nodes", []):
+                nid = node["id"]
+                if nid not in consensus["nodes"]: consensus["nodes"][nid] = {"label": node.get("label", nid), "vouches": []}
+                consensus["nodes"][nid]["vouches"].append({"backend": backend, "confidence": confidence})
+            for edge in data.get("edges", []):
+                eid = f"{edge['source']}->{edge['target']}"
+                if eid not in consensus["edges"]: consensus["edges"][eid] = {"source": edge["source"], "target": edge["target"], "vouches": []}
+                consensus["edges"][eid]["vouches"].append({"backend": backend, "confidence": confidence})
     return consensus
 
 @app.get("/", response_class=HTMLResponse)
@@ -1360,13 +1388,29 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
 
     def PostResult(self, request, context):
         cat = request.analysis_type.strip()
-        bb_key = f"xbin:bb:{cat}:{request.item_key}"
         weight = BACKEND_WEIGHTS.get(request.backend_name, DEFAULT_WEIGHT)
         timestamp = time.strftime("%H:%M:%S")
         audit_key = f"xbin:bb_logs:{cat}"
 
-        data = json.loads(request.result_data)
-        hyp_id = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:12]
+        try:
+            data = json.loads(request.result_data)
+        except ValueError as e:
+            return orchestrator_pb2.PostResultResponse(
+                accepted=False, current_status="REJECTED", error_message=f"result_data is not JSON: {e}")
+        # Known categories have a standard format: canonical item key, checked
+        # fields, and a claim that decides which results are the same hypothesis.
+        checked = standards.check(cat, request.item_key, data)
+        item_key, data, schema_errors = checked
+        if schema_errors:
+            problem = f"{cat}/{request.item_key} from {request.backend_name}: " + "; ".join(schema_errors)
+            if SCHEMA_MODE == "strict":
+                sys_log(f"Rejected result (format): {problem}")
+                return orchestrator_pb2.PostResultResponse(
+                    accepted=False, current_status="REJECTED",
+                    error_message=f"breaks the {cat} result format: " + "; ".join(schema_errors))
+            sys_log(f"Result breaks format (accepted, XBIN_SCHEMA_MODE=warn): {problem}")
+        bb_key = f"xbin:bb:{cat}:{item_key}"
+        hyp_id = standards.hypothesis_id(cat, data, item_key)
 
         with _item_lock(bb_key):
             state = json.loads(r.get(bb_key)) if r.exists(bb_key) else {"status": "PENDING", "hypotheses": [], "verifications": []}
@@ -1389,10 +1433,14 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
                     "backend": request.backend_name,
                     "producers": [request.backend_name]
                 }
+                if schema_errors:
+                    new_hyp["schema_errors"] = schema_errors
+                if checked.warnings:
+                    new_hyp["schema_warnings"] = checked.warnings
                 state["hypotheses"].append(new_hyp)
-                log_entry = f"[{timestamp}] {request.backend_name} -> {request.item_key} (New Hypothesis)"
+                log_entry = f"[{timestamp}] {request.backend_name} -> {item_key} (New Hypothesis)"
                 r.lpush(audit_key, log_entry); r.ltrim(audit_key, 0, 4999)
-                sys_log(f"Result: {request.backend_name} -> {cat}/{request.item_key} = {_result_preview(data)} (conf {round(request.confidence, 3)})")
+                sys_log(f"Result: {request.backend_name} -> {cat}/{item_key} = {_result_preview(data)} (conf {round(request.confidence, 3)})")
 
             # Re-sort hypotheses by score (rankers / initial scores set the ordering)
             state["hypotheses"] = sorted(state["hypotheses"], key=lambda x: x["score"], reverse=True)
@@ -1404,7 +1452,7 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
             r.publish("xbin:events", json.dumps({
                 "type": "BLACKBOARD_UPDATE",
                 "analysis_type": cat,
-                "item_key": request.item_key,
+                "item_key": item_key,
                 "new_hypothesis": new_hyp,
                 "top_hypothesis": state["hypotheses"][0],
                 "status": status
@@ -1413,7 +1461,8 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
 
     def SubmitVerification(self, request, context):
         cat = request.analysis_type.strip()
-        bb_key = f"xbin:bb:{cat}:{request.item_key}"
+        item_key = _canonical_item_key(cat, request.item_key)
+        bb_key = f"xbin:bb:{cat}:{item_key}"
         timestamp_str = time.strftime("%H:%M:%S")
         audit_key = f"xbin:bb_logs:{cat}"
 
@@ -1435,7 +1484,7 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
             if not r.exists(bb_key):
                 return orchestrator_pb2.SubmitVerificationResponse(
                     accepted=False,
-                    error_message=f"Item '{request.item_key}' not found on blackboard."
+                    error_message=f"Item '{item_key}' not found on blackboard."
                 )
 
             state = json.loads(r.get(bb_key))
@@ -1466,14 +1515,14 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
             # Save state without mutating hypothesis scores or re-ordering hypotheses
             r.set(bb_key, json.dumps(state))
 
-            log_entry = f"[{timestamp_str}] {request.backend_name} STAMPED {request.item_key} ({target_id}: {verdict})"
+            log_entry = f"[{timestamp_str}] {request.backend_name} STAMPED {item_key} ({target_id}: {verdict})"
             r.lpush(audit_key, log_entry); r.ltrim(audit_key, 0, 4999)
-            sys_log(f"Verification Stamp: {request.backend_name} v{request.verifier_version or '1.0'} -> {cat}/{request.item_key} target {target_id} = {verdict}")
+            sys_log(f"Verification Stamp: {request.backend_name} v{request.verifier_version or '1.0'} -> {cat}/{item_key} target {target_id} = {verdict}")
 
             r.publish("xbin:events", json.dumps({
                 "type": "BLACKBOARD_UPDATE",
                 "analysis_type": cat,
-                "item_key": request.item_key,
+                "item_key": item_key,
                 "verification_stamp": stamp,
                 "top_hypothesis": state["hypotheses"][0] if state.get("hypotheses") else None,
                 "status": state.get("status", "RESOLVED"),
@@ -1484,7 +1533,8 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
 
     def UpdateRank(self, request, context):
         cat = request.analysis_type.strip()
-        bb_key = f"xbin:bb:{cat}:{request.item_key}"
+        item_key = _canonical_item_key(cat, request.item_key)
+        bb_key = f"xbin:bb:{cat}:{item_key}"
         with _item_lock(bb_key):
             if not r.exists(bb_key):
                 return orchestrator_pb2.UpdateRankResponse(accepted=False)
@@ -1501,11 +1551,11 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
             state["status"] = status
             r.set(bb_key, json.dumps(state))
 
-            sys_log(f"Rank Update [{cat}]: {request.item_key} via {request.backend_name}")
+            sys_log(f"Rank Update [{cat}]: {item_key} via {request.backend_name}")
             r.publish("xbin:events", json.dumps({
                 "type": "BLACKBOARD_UPDATE",
                 "analysis_type": cat,
-                "item_key": request.item_key,
+                "item_key": item_key,
                 "new_hypothesis": target_hyp,
                 "top_hypothesis": state["hypotheses"][0],
                 "status": status,

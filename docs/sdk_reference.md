@@ -147,11 +147,18 @@ Called every time the blackboard changes. Use this to build collaborative tools,
 
 ### Methods (via `xbin` module)
 
-#### `xbin.post_result(item_key, data, confidence)`
-Submit a new producer hypothesis.
-- `item_key`: Unique subject identifier.
-- `data`: Any JSON-serializable object.
+#### `xbin.post_result(item_key, data, confidence, category=None)`
+Submit a new producer hypothesis. Returns `True` if it was recorded.
+- `item_key`: The subject. In a known category, the function's entry address (an `int` or a hex string; the orchestrator canonicalizes it).
+- `data`: A JSON-serializable object. In a known category it must follow the category's [standard result format](result_formats.md); a result that breaks it is rejected, and `post_result` returns `False` and prints the reasons.
 - `confidence`: Your certainty (0.0 to 1.0).
+- `category`: Post to another category than the plugin's own.
+
+#### `xbin.check_result(category, item_key, data)`
+What the orchestrator would object to in this result: a list of problems, empty when it conforms (or the category has no standard). Use it in a plugin's tests.
+
+#### `xbin.canonical_address(value)`
+The standard spelling of an address (`0x401000`) from an `int` or hex string, or `None`.
 
 #### `xbin.submit_verification(target_id, verdict, confidence=None, evidence=None)`
 Specifically for Verifiers. Attaches an immutable verification stamp to an explicit hypothesis target ID without modifying hypothesis scores.

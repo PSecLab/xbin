@@ -43,6 +43,7 @@ message PostResultRequest {
 message PostResultResponse {
   bool accepted = 1;
   string current_status = 2;
+  string error_message = 3; // why a result was rejected (e.g. it breaks its category's standard format)
 }
 
 message SubmitVerificationRequest {

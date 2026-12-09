@@ -1,56 +1,128 @@
+"""FLIRT signature matching for xbin.
+
+FLIRT signatures describe the first bytes of known library functions, so they
+are matched at function starts. This plugin does not find functions itself: it
+takes the starts other tools post to `function_boundary`, reads the bytes there
+and posts every signature that matches to `symbol_matching`, in the standard
+format -- keyed by the function's address, `{known_function, library}`.
+"""
 import os
+
 import xbin
+
+BOUNDARIES = "function_boundary"
+CATEGORY = "symbol_matching"
+WINDOW = 0x10000          # bytes handed to the matcher, from the function start
+
+
+class Image:
+    """Maps link-time virtual addresses -- what xbin keys results by -- to the
+    bytes in the file: ELF program headers, PE sections, else the raw file
+    loaded at 0."""
+
+    def __init__(self, path):
+        with open(path, "rb") as f:
+            self.blob = f.read()
+        self.regions = []                      # (vaddr, size, file offset)
+        if self.blob[:4] == b"\x7fELF":
+            from io import BytesIO
+            from elftools.elf.elffile import ELFFile
+            for seg in ELFFile(BytesIO(self.blob)).iter_segments():
+                if seg["p_type"] == "PT_LOAD" and seg["p_filesz"]:
+                    self.regions.append((seg["p_vaddr"], seg["p_filesz"], seg["p_offset"]))
+        elif self.blob[:2] == b"MZ":
+            import pefile
+            pe = pefile.PE(data=self.blob, fast_load=True)
+            base = pe.OPTIONAL_HEADER.ImageBase
+            for s in pe.sections:
+                self.regions.append((base + s.VirtualAddress, s.SizeOfRawData, s.PointerToRawData))
+        if not self.regions:
+            self.regions.append((0, len(self.blob), 0))
+
+    def read(self, addr, n):
+        for vaddr, size, off in self.regions:
+            if vaddr <= addr < vaddr + size:
+                start = off + addr - vaddr
+                return self.blob[start:start + min(n, vaddr + size - addr)]
+        return b""
+
 
 @xbin.plugin(
     name="flirt_matcher",
-    category="symbol_matching",
+    category=CATEGORY,
     display_name="FLIRT Matcher",
-    description="Matches functions against IDA FLIRT signature database."
+    description="Names functions by matching IDA FLIRT signatures at the starts other tools find.",
 )
 class FlirtWorker:
     def __init__(self):
         self.sig_dir = os.getenv("XBIN_FLIRT_SIG_DIR", "/app/signatures")
-        self.matchers = []
+        self.matchers = []                     # (library, compiled matcher)
+        self.image = None
+        self.done = set()
         self._load_signatures()
 
     def _load_signatures(self):
-        if not os.path.exists(self.sig_dir):
+        if not os.path.isdir(self.sig_dir):
+            print(f"[flirt] no signature directory at {self.sig_dir}")
             return
         import flirt
         for root, _, files in os.walk(self.sig_dir):
-            for file in files:
-                if file.endswith(".sig"):
-                    try:
-                        with open(os.path.join(root, file), "rb") as f:
-                            self.matchers.append(flirt.compile(f.read()))
-                    except Exception:
-                        pass
-        print(f"[*] Loaded {len(self.matchers)} FLIRT signature files.")
+            for name in sorted(files):
+                if not name.endswith(".sig"):
+                    continue
+                try:
+                    with open(os.path.join(root, name), "rb") as f:
+                        sigs = flirt.parse_sig(f.read())
+                    self.matchers.append((name[:-4], flirt.compile(sigs)))
+                except Exception as e:
+                    print(f"[flirt] skipping {name}: {e}")
+        print(f"[flirt] loaded {len(self.matchers)} signature libraries")
 
-    def on_new_binary(self, binary_path: str, requested_goals: list):
-        if "symbol_matching" not in (requested_goals or []) and "function_boundary" not in (requested_goals or []):
-            print(f"[*] Symbol matching not requested for {os.path.basename(binary_path)}. Skipping.")
+    def on_new_binary(self, binary_path, requested_goals):
+        if requested_goals and CATEGORY not in requested_goals:
+            print(f"[flirt] {CATEGORY} not requested; skipping")
             return
-
-        print(f"[*] FLIRT analyzing new binary: {binary_path}")
-        if not os.path.exists(binary_path):
-            print(f"[-] Binary not found at {binary_path}")
+        try:
+            self.image = Image(binary_path)
+        except Exception as e:
+            print(f"[flirt] cannot map {binary_path}: {e}")
+            self.image = None
             return
-
-        with open(binary_path, "rb") as f:
-            data = f.read()
-
-        for matcher in self.matchers:
-            try:
-                matches = matcher.match(data)
-                for match in matches:
-                    xbin.post_result(item_key="0x400000", data=str(match), confidence=1.0)
-                    print(f"[+] Posted FLIRT match: {match}")
-            except Exception as e:
-                print(f"[-] FLIRT matching error: {e}")
+        self.done = set()
+        # Boundaries posted before this event arrived; later ones come as updates.
+        board = xbin.get_analysis(BOUNDARIES) or {}
+        for item_key in (board.get("results") or {}):
+            self._match(item_key)
 
     def on_update(self, category, item_key, new_hypothesis, top_hypothesis):
-        pass
+        if category == BOUNDARIES and new_hypothesis and self.image:
+            self._match(item_key)
+
+    def match(self, addr):
+        """``[(name, library)]`` of every signature matching at ``addr``."""
+        buf = self.image.read(addr, WINDOW)
+        found = []
+        for library, matcher in self.matchers:
+            for sig in matcher.match(buf) if buf else ():
+                for name, kind, offset in sig.names:
+                    if kind == "public" and offset == 0:
+                        found.append((name, library))
+                        break
+        return found
+
+    def _match(self, item_key):
+        addr = xbin.canonical_address(item_key)
+        if addr is None or addr in self.done:
+            return
+        self.done.add(addr)
+        names = {}
+        for name, library in self.match(int(addr, 16)):
+            names.setdefault(name, library)    # first library to name it
+        for name, library in names.items():
+            # Several matches compete as separate hypotheses -- the board decides.
+            xbin.post_result(item_key=addr, data={"known_function": name, "library": library},
+                             confidence=1.0 / len(names))
+
 
 if __name__ == "__main__":
     xbin.start_worker()

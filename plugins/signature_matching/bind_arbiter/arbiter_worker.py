@@ -50,7 +50,19 @@ class BindArbiter:
             return
         state = json.loads(raw)
         hyps = state.get("hypotheses", [])
-        if len(hyps) < 2:
+        # A hypothesis is one claim (one name); tools that agree on it are its
+        # producers. Reconcile once at least two tools have spoken.
+        tool_results = {
+            backend: {
+                "client": backend,
+                "func": item_key,
+                "status": "success",
+                "payload": h.get("data") or {},
+            }
+            for h in hyps
+            for backend in (h.get("producers") or [h["backend"]])
+        }
+        if len(tool_results) < 2:
             return  # nothing to reconcile yet
 
         # Act at most once per item: if a hypothesis already carries our consensus
@@ -59,15 +71,6 @@ class BindArbiter:
         if any(float(h.get("score", 0.0)) >= _SCORE_CONSENSUS - 0.01 for h in hyps):
             return
 
-        tool_results = {
-            h["backend"]: {
-                "client": h["backend"],
-                "func": item_key,
-                "status": "success",
-                "payload": h.get("data") or {},
-            }
-            for h in hyps
-        }
         cls = classify(tool_results, {})
         chosen = cls.get("chosen")
         if not chosen:
