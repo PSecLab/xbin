@@ -40,3 +40,8 @@ details = [
   { field = "model", label = "Model (structured)" },
   { field = "programs", label = "Programs (Julia exact, Modelica approximate)" },
 ]
+
+# Needs an ARM (Cortex-M) ELF; the planner skips it for anything else.
+[accepts]
+formats = ["elf"]
+arches  = ["arm"]

@@ -27,6 +27,9 @@ The following diagram illustrates how the **Orchestrator**, **Redis (Blackboard)
 
 ## 🔄 The Analysis Lifecycle
 
+0. **Orchestrator** plans the upload and dispatches each producer's part when
+   its inputs are ready (see [Planning and refinement](architecture.md#planning-and-refinement)):
+   that is what calls `on_new_binary`, and later `on_refine`.
 1. **Producer** (Analyzer) posts a new hypothesis.
 2. **Orchestrator** saves it and broadcasts a `BLACKBOARD_UPDATE`.
 3. **Validator** hears the update and decides to "vouch" for it.
@@ -140,7 +143,18 @@ Registers your class with the orchestrator.
 ### Callbacks (Implemented in your class)
 
 #### `on_new_binary(self, binary_path, requested_goals)`
-Called when a new binary is uploaded. `binary_path` is the path inside the container.
+Called when the orchestrator dispatches this binary to you: after upload, once
+every category you `consume` is finished. `binary_path` is the path inside the
+container; `requested_goals` the categories planned for it (it includes yours).
+Return normally when done; raise to report failure. The SDK reports progress.
+
+#### `on_refine(self, binary_path, items)` (optional)
+Called after the first pass with results to re-examine:
+`items = [{"category", "item_key", "reasons", "producers", "claims"}]`, where
+`reasons` are `uncorroborated` (another tool's claim you did not make),
+`conflicted` or `failed_verification`. Analyse exactly those items and post
+what you find; agreement corroborates, a different answer is a real dispute.
+A plugin without it is not asked again.
 
 #### `on_update(self, category, item_key, new_hypothesis, top_hypothesis)`
 Called every time the blackboard changes. Use this to build collaborative tools, Verifiers, or Rankers.
@@ -276,6 +290,11 @@ shm_size = "1g"                  # only if the worker boots an emulator or simil
 tiers    = ["smoke", "full"]     # e2e tiers this plugin belongs to
 e2e_timeout = 1800               # this plugin's contribution to the tier's timeout
 env_passthrough = ["MYTOOL_MODE"]    # orchestrator variables forwarded when set
+consumes = ["function_boundary"]     # categories whose results you build on
+
+[accepts]                        # the binaries you can analyse; omit for any
+formats = ["elf"]                # elf, pe, macho, raw
+arches  = ["arm", "aarch64"]     # arm, aarch64, x86, x86_64, mips, riscv, powerpc, ...
 
 [[mounts]]                       # persistent cache, survives container restarts
 cache  = "job_outputs"           # plain dir name; becomes <CACHE_DIR>/job_outputs
@@ -303,11 +322,13 @@ details  = [{ field = "name", label = "Identity" }, "notes"]
 | `[[mounts]]` | none | `cache` must be a plain directory name and `target` an absolute path, or the entry is rejected. |
 | `[[host_mounts]]` | none | For tools installed on the host whose installs record absolute paths. When the operator sets `env` to an existing absolute directory, it is mounted at the same path in the container and the variable is forwarded; unset, nothing is mounted and the orchestrator logs which variables are missing. The manifest never names a host path. |
 | `env_passthrough` | none | Orchestrator variables forwarded to the container when set (tool knobs). Top-level key: put it before any `[table]`. |
+| `consumes` | none | Categories you read: planned with you, and you run after their producers finish. Top-level key. |
+| `[accepts]` | any binary | `formats` / `arches` you can analyse; for other binaries you are skipped with the reason. An architecture that could not be read is not held against you. |
 | `[display.<category>]` | JSON preview | How results in `<category>` read. See below. |
 | `[llm]` / `llm = true` | none | Uses the fleet's shared LLM: brought up before the plugin starts; `env` maps it onto the tool's own variable names; `required = false` only wires it in. See [Using an LLM](#-using-an-llm). |
 
 The manifest is surfaced on `/api/v1/plugins/available` and through
-`libxbin`'s `PluginInfo` (`weight`, `tiers`).
+`libxbin`'s `PluginInfo` (`weight`, `tiers`, `consumes`, `accepts`).
 
 ### Presenting results: `[display.<category>]`
 

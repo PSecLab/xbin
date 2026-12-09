@@ -27,6 +27,8 @@ from .models import (
     Finding,
     Function,
     FunctionView,
+    Plan,
+    PlanStep,
 )
 
 
@@ -47,9 +49,21 @@ def parse_function_view(data: Dict[str, Any]) -> FunctionView:
         }
         functions.append(Function(address=fn["address"], findings=findings))
     b = data.get("binary")
-    return FunctionView(binary=Binary(**{k: b[k] for k in ("id", "filename", "size", "uploaded_at") if k in b}) if b else None,
+    return FunctionView(binary=Binary.from_dict(b) if b else None,
                         functions=functions, view_version=data.get("view_version", 1),
                         format_version=data.get("format_version", 1))
+
+
+def parse_plan(data: Dict[str, Any]) -> Plan:
+    """A /api/v1/plan response as dataclasses."""
+    steps = {key: PlanStep(key=key, name=st.get("name", ""), category=st.get("category", ""),
+                           role=st.get("role", ""), state=st.get("state", ""), reason=st.get("reason"),
+                           detail=st.get("detail"), mode=st.get("mode"), consumes=st.get("consumes") or [],
+                           refines=st.get("refines"))
+             for key, st in (data.get("steps") or {}).items()}
+    return Plan(binary_id=data.get("binary_id", ""), phase=data.get("phase", ""), round=data.get("round", 0),
+                categories=data.get("categories") or {}, steps=steps, unserved=data.get("unserved") or {},
+                requested=data.get("requested") or [], facts=data.get("facts") or {})
 
 
 def _stamp(v: Dict[str, Any], default_target: str = "") -> VerificationStamp:
@@ -67,11 +81,25 @@ def _stamp(v: Dict[str, Any], default_target: str = "") -> VerificationStamp:
 class AnalysisJob:
     """Represents a submitted binary analysis job on the xbin blackboard."""
 
-    def __init__(self, client: "XbinClient", filename: str, requested_goals: List[str]):
+    def __init__(self, client: "XbinClient", filename: str, requested_goals: List[str],
+                 binary_id: str = "", categories: Optional[List[str]] = None):
         self.client = client
         self.filename = filename
         self.requested_goals = requested_goals
+        self.binary_id = binary_id
+        # What the orchestrator planned: the requested categories, or every
+        # one that applies when none were, plus what their tools build on.
+        self.categories = categories or requested_goals
         self.start_time = time.time()
+
+    def plan(self) -> Plan:
+        return self.client.plan(self.binary_id or None)
+
+    def wait(self, timeout: float = 3600.0, poll_interval: float = 2.0) -> FunctionView:
+        """Block until the binary's plan is complete (every planned tool has
+        run and refinement has finished), then return its function view."""
+        self.client.wait_for_plan(self.binary_id or None, timeout, poll_interval)
+        return self.client.functions(self.binary_id or None)
 
     def wait_for_results(
         self, timeout: float = 60.0, poll_interval: float = 1.0
@@ -94,7 +122,7 @@ class AnalysisJob:
 
     def get_results(self, category: Optional[str] = None) -> Dict[str, Dict[str, BlackboardItem]]:
         """Fetch current blackboard results for requested goals or a specific category."""
-        target_cats = [category] if category else (self.requested_goals or ["signature_matching", "equation_recovery", "cfg_generation", "function_boundary", "symbol_matching"])
+        target_cats = [category] if category else self.categories
         all_results = {}
         for cat in target_cats:
             all_results[cat] = self.client.get_blackboard(cat)
@@ -189,6 +217,8 @@ class XbinClient:
                     error=p.get("error"),
                     weight=p.get("weight", 0.5),
                     tiers=list(p.get("tiers", [])),
+                    consumes=list(p.get("consumes") or []),
+                    accepts=dict(p.get("accepts") or {}),
                 )
             )
         return plugins
@@ -231,7 +261,7 @@ class XbinClient:
         goals: Optional[List[str]] = None,
         reference_path: Optional[str] = None,
         reference_name: Optional[str] = None,
-        auto_start_plugins: bool = True,
+        auto_start_plugins: bool = False,
     ) -> AnalysisJob:
         """Alias for upload_binary."""
         return self.upload_binary(binary_path, goals, reference_path, reference_name, auto_start_plugins)
@@ -242,14 +272,18 @@ class XbinClient:
         goals: Optional[List[str]] = None,
         reference_path: Optional[str] = None,
         reference_name: Optional[str] = None,
-        auto_start_plugins: bool = True,
+        auto_start_plugins: bool = False,
     ) -> AnalysisJob:
-        """Announce a binary target to the xbin blackboard fleet for analysis."""
+        """Announce a binary for analysis. ``goals`` are the categories wanted;
+        leave it empty for every analysis an installed plugin can do on this
+        binary. The orchestrator plans the run and starts the plugins it needs
+        (``auto_start_plugins`` additionally starts every plugin of each goal
+        first, as older orchestrators required). ``job.wait()`` blocks until
+        the plan is complete."""
         if not os.path.exists(binary_path):
             raise FileNotFoundError(f"Target binary not found at: {binary_path}")
 
-        default_goals = ["signature_matching", "equation_recovery", "cfg_generation", "function_boundary", "symbol_matching"]
-        requested_goals = goals or default_goals
+        requested_goals = list(goals or [])
         filename = os.path.basename(binary_path)
 
         if auto_start_plugins:
@@ -270,7 +304,9 @@ class XbinClient:
                     data["reference_name"] = reference_name
                 res = self._request("POST", "/api/v1/upload", data=data, files=files)
 
-        return AnalysisJob(self, filename, requested_goals)
+        res = res if isinstance(res, dict) else {}
+        return AnalysisJob(self, filename, requested_goals, binary_id=res.get("binary_id", ""),
+                           categories=sorted(res.get("categories") or []) or None)
 
     def get_blackboard(self, category: str) -> Dict[str, BlackboardItem]:
         """Fetch all results stored on the blackboard for a category."""
@@ -316,8 +352,26 @@ class XbinClient:
     def binaries(self) -> Tuple[Optional[str], List[Binary]]:
         """``(current binary id, every binary uploaded this session)``."""
         data = self._request("GET", "/api/v1/binaries")
-        return data.get("current"), [Binary(**{k: b[k] for k in ("id", "filename", "size", "uploaded_at") if k in b})
-                                     for b in data.get("binaries") or []]
+        return data.get("current"), [Binary.from_dict(b) for b in data.get("binaries") or []]
+
+    def plan(self, binary_id: Optional[str] = None) -> Plan:
+        """A binary's analysis plan (default: the current binary's)."""
+        params = {"binary_id": binary_id} if binary_id else None
+        return parse_plan(self._request("GET", "/api/v1/plan", params=params))
+
+    def wait_for_plan(self, binary_id: Optional[str] = None, timeout: float = 3600.0,
+                      poll_interval: float = 2.0) -> Plan:
+        """Block until a binary's plan is complete; raises AnalysisTimeoutError."""
+        deadline = time.time() + timeout
+        while True:
+            plan = self.plan(binary_id)
+            if plan.complete:
+                return plan
+            if time.time() >= deadline:
+                running = ", ".join(s.key for s in plan.steps.values() if s.state in ("waiting", "dispatched", "running"))
+                raise AnalysisTimeoutError(f"plan for {plan.binary_id[:12]} not complete after {timeout}s "
+                                           f"({plan.phase}; still: {running or 'none'})")
+            time.sleep(poll_interval)
 
     def functions(self, binary_id: Optional[str] = None) -> FunctionView:
         """Everything known about each function of a binary (default: the

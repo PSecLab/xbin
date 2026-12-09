@@ -90,15 +90,41 @@ manifest-declared `[[mounts]]` cache dir.
 
 ---
 
+### Agreement did not raise a hypothesis's score — FIXED
+
+A second tool making the same claim was only added to `producers`; the score
+stayed the first producer's. **Fix:** each producer's weighted confidence is
+kept in `support` and combined as independent evidence (`1 - prod(1 - s)`), and
+a producer's own differing payload is kept under `evidence`. A ranked score is
+left to its ranker.
+
+### Uploads were broadcast, not planned — FIXED
+
+Nothing requested meant nothing ran; requested categories started only their
+own producers (not what those build on); and a plugin started by the upload
+missed it, because `NEW_BINARY` went out before it subscribed. **Fix:** the
+orchestrator plans each upload (`planner.py`): every applicable analysis by
+default, dependencies via `consumes`, applicability via `[accepts]`, ordered
+dispatch, catch-up for late and restarted workers, and refinement rounds.
+
 ## Open
 
-### Agreement does not raise a hypothesis's score
+### A consumer that already ran does not re-run for a late producer
 
-When a second tool makes the same claim it is added to the hypothesis's
-`producers`, but the score stays the first producer's `confidence * weight`.
-Agreement is visible (producers, status), and a ranker can act on it, but the
-baseline consensus math does not reward it. Since claim-based ids (above)
-merge far more results than exact-payload ids did, this matters more than it
-used to. Deciding how agreement should score, and whether the stored evidence
-should keep each producer's own payload rather than only the first, is a
-consensus-model change that has not been made.
+If a producer joins a plan after a consumer of its category has finished, the
+consumer only sees the late results through `on_update`, if it handles them.
+Re-dispatching consumers when an input category changes after they ran is not
+done.
+
+### Two instances of one plugin both take its RUN
+
+Dispatch targets `category/name`; two running workers with the same backend
+name both receive it and both run. One instance per plugin is assumed.
+
+### Prebuilt plugin images keep the SDK they were built with
+
+The orchestrator rebuilds ordinary plugin images on start, so they pick up the
+planner-aware SDK; images marked `.xbin-prebuilt` must be rebuilt by their own
+`build.sh`. A worker on an older SDK ignores `RUN` (it still reacts to
+`NEW_BINARY` on its own, unreported), and its planned step is given up on once
+the dispatch goes unacknowledged for `XBIN_START_TIMEOUT`.

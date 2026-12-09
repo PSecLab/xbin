@@ -77,6 +77,33 @@ def test_resolved_outside_margin(clean_redis):
     assert st["status"] == "RESOLVED"
 
 
+def test_agreement_raises_the_score(clean_redis):
+    # Two tools making the same claim are independent evidence for it:
+    # 1 - (1 - 0.6)(1 - 0.76) = 0.904, above either alone.
+    r = clean_redis
+    item = "0x4100"
+    _post("fid", SIG, None, None, None).post_result(item, {"known_function": "crc32"}, 0.6)            # 0.6
+    _post("ghidriff", SIG, None, None, None).post_result(item, {"known_function": "crc32"}, 0.8)       # 0.76
+    top = _state(r, SIG, item)["hypotheses"][0]
+    assert top["support"] == {"fid": 0.6, "ghidriff": 0.76}
+    assert top["score"] == 0.904
+    # A rival claim by one tool now loses to the corroborated one.
+    _post("bind_se", SIG, None, None, None).post_result(item, {"known_function": "crc16"}, 1.0)        # 0.85
+    st = _state(r, SIG, item)
+    assert st["hypotheses"][0]["data"]["known_function"] == "crc32" and st["status"] == "RESOLVED"
+
+
+def test_a_ranked_score_is_not_rescored_by_agreement(clean_redis):
+    r = clean_redis
+    item = "0x4200"
+    _post("fid", SIG, None, None, None).post_result(item, {"known_function": "crc32"}, 0.6)
+    hyp_id = _state(r, SIG, item)["hypotheses"][0]["id"]
+    _post("bind_arbiter", SIG, None, None, None, is_ranker=True).update_rank(item_key=item, target_id=hyp_id, new_score=0.3)
+    _post("ghidriff", SIG, None, None, None).post_result(item, {"known_function": "crc32"}, 1.0)
+    top = _state(r, SIG, item)["hypotheses"][0]
+    assert top["score"] == 0.3 and top["ranked"] == "bind_arbiter" and "ghidriff" in top["producers"]
+
+
 def test_producer_dedup(clean_redis):
     r = clean_redis
     item = "0x4000"
@@ -88,7 +115,7 @@ def test_producer_dedup(clean_redis):
     top = st["hypotheses"][0]
     assert top["backend"] == "fid"                                      # original author kept
     assert "ghidriff" in top.get("producers", [])
-    assert top["score"] == 1.0                                          # score unchanged by deduplication
+    assert top["score"] == 1.0                                          # already 1.0: agreement never raises it past 1
 
 
 def test_self_dedup_ignored(clean_redis):

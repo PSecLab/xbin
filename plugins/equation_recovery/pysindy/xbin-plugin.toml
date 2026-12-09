@@ -39,3 +39,8 @@ details = [
   { field = "recovered_expression", label = "Raw SMT2" },
   { field = "output_dir", label = "Output" },
 ]
+
+# Needs an ARM (Cortex-M) ELF; the planner skips it for anything else.
+[accepts]
+formats = ["elf"]
+arches  = ["arm"]

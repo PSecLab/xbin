@@ -188,8 +188,10 @@ for it. The platform attaches it:
 
 - **Upload:** the binary is identified by the **sha256 of its bytes**, recorded under
   `GET /api/v1/binaries`, made current, and announced with `NEW_BINARY` as `binary_id`.
+  The record also says what kind of binary it is (`format`, `arch`, `bits`, `endian`)
+  and which analyses were requested (`requested`; empty: everything that applies).
 - **SDK:** sends the id of the binary its worker is handling with every result. That's
-  the binary from the last `NEW_BINARY`, or, for a result posted in reaction to an
+  the binary of the work it was dispatched (`RUN`), or, for a result posted in reaction to an
   update, the binary of the item that changed. Plugins don't change.
 - **Orchestrator:** records it on the item (`binary_id`).
   - The board holds **one binary's answer per item**: a result about a different
@@ -244,6 +246,12 @@ xbin-report                      # table for the current binary
 xbin-report --disputed           # only functions the tools disagree on
 xbin-report --json > a.json      # export the view; --load a.json reports it offline
 ```
+
+**Is it finished?** The view is live: results arrive while tools run and refine.
+`GET /api/v1/plan` (libxbin: `client.wait_for_plan()`, or `job.wait()` after
+`client.analyze(...)`) says when the binary's plan is complete, which categories
+were planned and which no installed tool could serve (`unserved`), so a consumer
+can tell "no tool found anything" from "not done yet".
 
 If a consumer needs something the view does not carry, the standard is missing it. Add
 it to `standards.py`; don't route around the view.

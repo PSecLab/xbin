@@ -1,0 +1,206 @@
+"""Which plugins analyse a binary, in what order, and what they are asked to improve.
+
+Pure functions over plain dicts; the orchestrator stores the plan in Redis and
+does the dispatching. Nothing here names a tool: a plugin is described by its
+``spec`` -- category, role, and what its manifest declares it ``consumes``
+(categories whose consensus it builds on) and ``accepts`` (binary formats and
+architectures it can analyse).
+
+**Planning.** The categories asked for -- every category some installed
+plugin produces, when nothing is asked for -- plus, transitively, the
+categories their producers consume. Every producer of those categories that
+accepts the binary is a step; the rest are recorded as skipped, with why.
+Verifiers and rankers of the planned categories are ``reactive`` steps: they
+are started and react to results, they have no run of their own.
+
+**Ordering.** A producer runs once every producer of each category it consumes
+has finished (done, failed or skipped), so it builds on their final consensus.
+A dependency cycle is broken by releasing the waiting steps together.
+
+**Improving.** When every producer has finished, the plan settles and the
+blackboard is examined for items that need work:
+
+* ``conflicted``: the leading claims are within the consensus margin;
+* ``failed_verification``: a verifier stamped the leading claim FAIL;
+* ``uncorroborated``: one tool made the only claim although other tools of the
+  category ran on this binary.
+
+Each producer of the category is then asked, in one batch, to re-examine those
+items (``uncorroborated`` ones only by the tools that did not make the claim):
+the worker's ``on_refine`` handler. A tool without one says so and is not asked
+again. Every (step, item, reason) is asked at most once, and there are at most
+``max_rounds`` rounds, so the loop always ends.
+"""
+
+TERMINAL = ("done", "failed", "skipped")
+REASONS = ("conflicted", "failed_verification", "uncorroborated")
+
+
+def spec(name, category, *, is_validator=False, is_ranker=False, consumes=(), accepts=None):
+    role = "verifier" if is_validator else "ranker" if is_ranker else "producer"
+    return {"key": f"{category}/{name}", "name": name, "category": category, "role": role,
+            "consumes": [c for c in consumes if c], "accepts": accepts or {}}
+
+
+def accepts(spec_, facts):
+    """``(True, None)`` or ``(False, why)``: can this plugin analyse a binary
+    with these facts? An undeclared field accepts anything, and an architecture
+    that could not be determined is not held against a plugin."""
+    acc = spec_.get("accepts") or {}
+    formats, arches = acc.get("formats") or [], acc.get("arches") or []
+    fmt, arch = facts.get("format"), facts.get("arch")
+    if formats and fmt not in formats:
+        return False, f"handles {'/'.join(formats)} files; this binary is {fmt}"
+    if arches and arch not in ("unknown", None) and arch not in arches:
+        return False, f"handles {'/'.join(arches)}; this binary is {arch}"
+    return True, None
+
+
+def _step(s, state, reason=None):
+    return {"name": s["name"], "category": s["category"], "role": s["role"],
+            "consumes": list(s["consumes"]), "state": state, "reason": reason, "mode": None, "detail": None}
+
+
+def build_plan(binary, requested, specs):
+    """The plan for ``binary`` (a record with ``id`` and the facts ``format``
+    and ``arch``) given the categories asked for and the installed plugins."""
+    producers = {}
+    for s in specs:
+        if s["role"] == "producer":
+            producers.setdefault(s["category"], []).append(s)
+    requested = [c for c in (requested or []) if c]
+    if requested:
+        included = {c: "requested" for c in requested}
+    else:
+        included = {c: "everything (nothing requested)" for c in producers}
+    steps, unserved = {}, {}
+    queue = list(included)
+    seen = set()
+    while queue:
+        cat = queue.pop(0)
+        if cat in seen:
+            continue
+        seen.add(cat)
+        usable = []
+        for s in sorted(producers.get(cat, []), key=lambda s: s["key"]):
+            ok, why = accepts(s, binary)
+            steps[s["key"]] = _step(s, "waiting" if ok else "skipped", why)
+            if ok:
+                usable.append(s)
+                for dep in s["consumes"]:
+                    if dep not in included:
+                        included[dep] = f"input of {s['key']}"
+                    queue.append(dep)
+        if not usable:
+            unserved[cat] = ("no installed plugin produces it" if not producers.get(cat)
+                             else "no installed plugin handles this binary")
+    for s in sorted(specs, key=lambda s: s["key"]):
+        if s["role"] != "producer" and s["category"] in included:
+            steps[s["key"]] = _step(s, "reactive")
+    return {"binary_id": binary.get("id", ""), "facts": {k: binary.get(k) for k in ("format", "arch", "bits", "endian")},
+            "requested": requested, "categories": included, "unserved": unserved, "steps": steps,
+            "round": 0, "phase": "analyzing", "asked": []}
+
+
+def add_step(plan, s, state="waiting"):
+    """A plugin that joined after planning (e.g. started by hand)."""
+    plan["steps"][s["key"]] = _step(s, state if s["role"] == "producer" else "reactive")
+    if state != "skipped":
+        plan["categories"].setdefault(s["category"], f"joined: {s['key']}")
+        plan["unserved"].pop(s["category"], None)
+
+
+def ready(plan, key):
+    """Every producer of each category this step consumes has finished."""
+    st = plan["steps"][key]
+    for dep in st["consumes"]:
+        if dep == st["category"]:
+            continue
+        for other in plan["steps"].values():
+            if other["category"] == dep and other["role"] == "producer" and other["state"] not in TERMINAL:
+                return False
+    return True
+
+
+def runnable(plan):
+    """Waiting steps whose inputs are complete. If none are, while nothing is
+    running and something waits, the steps wait on each other: release them."""
+    waiting = [k for k, st in plan["steps"].items() if st["state"] == "waiting"]
+    out = [k for k in waiting if ready(plan, k)]
+    if out or not waiting:
+        return out
+    busy = any(st["state"] in ("dispatched", "running") for st in plan["steps"].values())
+    return [] if busy else waiting
+
+
+def settled(plan):
+    return all(st["state"] in TERMINAL for st in plan["steps"].values() if st["role"] == "producer")
+
+
+def needs_work(plan, boards):
+    """Items of the planned categories that need work, from ``boards``
+    (category -> {item_key: item state}, this binary's items only):
+    ``[{category, item_key, reasons, producers, claims}]``."""
+    ran = {}
+    for st in plan["steps"].values():
+        if st["role"] == "producer" and st["state"] == "done":
+            ran.setdefault(st["category"], set()).add(st["name"])
+    out = []
+    for cat in sorted(boards):
+        if cat not in plan["categories"]:
+            continue
+        for key in sorted(boards[cat]):
+            state = boards[cat][key]
+            hyps = state.get("hypotheses") or []
+            if not hyps:
+                continue
+            top = hyps[0]
+            producers = top.get("producers") or [top.get("backend")]
+            reasons = []
+            if state.get("status") == "CONFLICTED":
+                reasons.append("conflicted")
+            verdicts = {v.get("verdict") for v in state.get("verifications") or [] if v.get("target_id") == top.get("id")}
+            if "FAIL" in verdicts and "PASS" not in verdicts:
+                reasons.append("failed_verification")
+            if len(hyps) == 1 and len(producers) == 1 and ran.get(cat, set()) - set(producers):
+                reasons.append("uncorroborated")
+            if reasons:
+                out.append({"category": cat, "item_key": key, "reasons": reasons, "producers": producers,
+                            "claims": [{"id": h.get("id"), "score": h.get("score"),
+                                        "producers": h.get("producers") or [h.get("backend")]} for h in hyps[:5]]})
+    return out
+
+
+def assign(plan, work, max_items=1000):
+    """``{step_key: [item, ...]}``: what each producer is asked to re-examine.
+    Records what was asked in ``plan["asked"]`` so nothing is asked twice."""
+    asked = set(plan.get("asked") or [])
+    out = {}
+    for key, st in sorted(plan["steps"].items()):
+        if st["role"] != "producer" or st["state"] != "done" or st.get("refines") is False:
+            continue
+        batch = []
+        for w in work:
+            if w["category"] != st["category"]:
+                continue
+            reasons = [r for r in w["reasons"]
+                       if not (r == "uncorroborated" and st["name"] in w["producers"])
+                       and f"{key}|{w['item_key']}|{r}" not in asked]
+            if reasons:
+                batch.append(dict(w, reasons=reasons))
+            if len(batch) >= max_items:
+                break
+        if batch:
+            out[key] = batch
+            asked.update(f"{key}|{w['item_key']}|{r}" for w in batch for r in w["reasons"])
+    plan["asked"] = sorted(asked)
+    return out
+
+
+def summary(plan):
+    """Counts per step state, and whether the plan is complete."""
+    counts = {}
+    for st in plan["steps"].values():
+        counts[st["state"]] = counts.get(st["state"], 0) + 1
+    return {"phase": plan["phase"], "round": plan["round"], "steps": counts,
+            "complete": plan["phase"] == "complete"}

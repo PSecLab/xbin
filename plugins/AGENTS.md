@@ -62,6 +62,11 @@ weight   = 0.95          # multiplier on raw confidence when scoring hypotheses
 shm_size = "1g"          # only if the worker boots an emulator or similar
 tiers    = ["smoke"]     # e2e tiers this plugin belongs to
 e2e_timeout = 1800       # this plugin's contribution to the tier's timeout
+consumes = ["function_boundary"]   # you read these categories: run after their producers
+
+[accepts]                # only these binaries; omit for any
+formats = ["elf"]
+arches  = ["arm"]
 
 [[mounts]]               # host cache dir -> container path, survives restarts
 cache  = "job_outputs"   # a plain name; becomes <CACHE_DIR>/job_outputs
@@ -93,7 +98,7 @@ Read by [`src/xbin_orchestrator/plugin_manifest.py`](../src/xbin_orchestrator/pl
 
 ## The Triad
 
-- **Analyzer/Producer** — `on_new_binary(binary_path, requested_goals)` → `xbin.post_result(item_key, data, confidence)`. In a known category, follow its [standard result format](../docs/result_formats.md): key by the function's link-time address, put the claim in the standard field, extras alongside. A result that breaks it is rejected (`post_result` returns `False` and prints why); `xbin.check_result(...)` runs the same check in a plugin's own tests.
+- **Analyzer/Producer** — `on_new_binary(binary_path, requested_goals)` → `xbin.post_result(item_key, data, confidence)`. The orchestrator calls it (a `RUN` event) when your inputs are ready; raise to report failure, don't swallow it. Implement `on_refine(binary_path, items)` if you can re-examine single items (e.g. "is there a function at this address?"): after the first pass you are asked about other tools' uncorroborated claims and about disputes, and agreement raises the claim's score. In a known category, follow its [standard result format](../docs/result_formats.md): key by the function's link-time address, put the claim in the standard field, extras alongside. A result that breaks it is rejected (`post_result` returns `False` and prints why); `xbin.check_result(...)` runs the same check in a plugin's own tests.
 - **Verifier** (`is_validator=True`) — `on_update(...)` → `xbin.submit_verification(target_id, verdict, ...)`. Attaches an immutable `PASS`/`FAIL`/`ABSTAIN` stamp; **never** changes scores. The target must be an explicit hypothesis id (the `"TOP"` alias is rejected).
 - **Ranker** (`is_ranker=True`) — `on_update(...)` → `xbin.update_rank(item_key, target_id, new_score)`. The only role allowed to set scores or ordering.
 

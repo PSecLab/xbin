@@ -2,3 +2,5 @@ name     = "flirt_matcher"
 category = "symbol_matching"
 # IDA FLIRT signature matching.
 weight   = 0.95
+# FLIRT matches at function starts: it needs function_boundary's results first.
+consumes = ["function_boundary"]

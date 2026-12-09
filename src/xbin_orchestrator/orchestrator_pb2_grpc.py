@@ -59,6 +59,11 @@ class OrchestratorServiceStub:
                 request_serializer=orchestrator__pb2.HeartbeatRequest.SerializeToString,
                 response_deserializer=orchestrator__pb2.HeartbeatResponse.FromString,
                 _registered_method=True)
+        self.ReportWork = channel.unary_unary(
+                '/orchestrator.OrchestratorService/ReportWork',
+                request_serializer=orchestrator__pb2.WorkReport.SerializeToString,
+                response_deserializer=orchestrator__pb2.WorkReportResponse.FromString,
+                _registered_method=True)
 
 
 class OrchestratorServiceServicer:
@@ -94,6 +99,12 @@ class OrchestratorServiceServicer:
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def ReportWork(self, request, context):
+        """Missing associated documentation comment in .proto file."""
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_OrchestratorServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -121,6 +132,11 @@ def add_OrchestratorServiceServicer_to_server(servicer, server):
                     servicer.Heartbeat,
                     request_deserializer=orchestrator__pb2.HeartbeatRequest.FromString,
                     response_serializer=orchestrator__pb2.HeartbeatResponse.SerializeToString,
+            ),
+            'ReportWork': grpc.unary_unary_rpc_method_handler(
+                    servicer.ReportWork,
+                    request_deserializer=orchestrator__pb2.WorkReport.FromString,
+                    response_serializer=orchestrator__pb2.WorkReportResponse.SerializeToString,
             ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
@@ -258,6 +274,33 @@ class OrchestratorService:
             '/orchestrator.OrchestratorService/Heartbeat',
             orchestrator__pb2.HeartbeatRequest.SerializeToString,
             orchestrator__pb2.HeartbeatResponse.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def ReportWork(request,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.unary_unary(
+            request,
+            target,
+            '/orchestrator.OrchestratorService/ReportWork',
+            orchestrator__pb2.WorkReport.SerializeToString,
+            orchestrator__pb2.WorkReportResponse.FromString,
             options,
             channel_credentials,
             insecure,

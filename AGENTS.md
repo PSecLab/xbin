@@ -86,7 +86,8 @@ declaration** the plugin fills in — that is what `xbin-plugin.toml` is for —
 a special case. (The one shared vocabulary the core does define is the result
 format of the known analyses -- analyses, not tools -- in
 `src/xbin_orchestrator/standards.py`; see `docs/result_formats.md`.) Existing
-declarations: consensus `weight`, cache `[[mounts]]`, operator host trees
+declarations: consensus `weight`, inputs `consumes` and applicable binaries
+`[accepts]` (used for planning), cache `[[mounts]]`, operator host trees
 `[[host_mounts]]` and `env_passthrough`,
 `shm_size`, e2e `tiers`, result presentation `[display.<category>]`, use of
 the shared LLM `[llm]`, and plugin-provided `preflight_checks.py`.

@@ -7,6 +7,7 @@ service OrchestratorService {
   rpc SubmitVerification(SubmitVerificationRequest) returns (SubmitVerificationResponse);
   rpc UpdateRank(UpdateRankRequest) returns (UpdateRankResponse);
   rpc Heartbeat(HeartbeatRequest) returns (HeartbeatResponse);
+  rpc ReportWork(WorkReport) returns (WorkReportResponse);
 }
 
 message RegisterRequest {
@@ -75,3 +76,18 @@ message UpdateRankResponse {
   bool accepted = 1;
 }
 
+
+// A worker's progress on work the orchestrator dispatched to it (a RUN event).
+message WorkReport {
+  string worker_id = 1;
+  string backend_name = 2;
+  string analysis_type = 3;
+  string binary_id = 4;
+  string state = 5;   // "running", "done", "failed"
+  string mode = 6;    // "analyze", "refine" or "review", as in the RUN event
+  string detail = 7;  // why it failed, or "unsupported" for a mode it has no handler for
+}
+
+message WorkReportResponse {
+  bool accepted = 1;
+}

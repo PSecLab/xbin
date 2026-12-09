@@ -93,12 +93,13 @@ family stays self-contained and can be lifted out of the repo together.
    xbin-orchestrator        # → http://localhost:8000
    ```
 2. **Load the binary** — *Choose Binary*.
-3. **Select goals** — tick **Boundaries** (`function_boundary`) and
-   **Symbols** (`symbol_matching`).
-4. **Start the plugins** — e.g. `angr_boundaries` and `radare_boundaries`
-   (boundaries) and `flirt_matcher` (symbols), plus any others you want
-   competing. Add `--plugin <path>` at startup to bring in external ones.
-5. **Start Analysis** 🚀 — the fleet reacts and the blackboard fills in.
+3. **Select goals**, or tick nothing for every analysis that applies to this
+   binary. Asking for **Symbols** (`symbol_matching`) alone also plans
+   **Boundaries**, because the symbol matcher builds on them.
+4. **Start Analysis** 🚀 — the orchestrator plans the run (shown under the
+   button), starts the plugins it needs, runs each once its inputs are done,
+   then asks tools to re-examine results only one of them found or that they
+   dispute. Add `--plugin <path>` at startup to bring in external ones.
 
 ## 👩‍💻 How to Add Your Own Tool
 

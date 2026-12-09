@@ -58,6 +58,7 @@ class Worker:
         
         self.on_binary_handler = None
         self.on_update_handler = None
+        self.on_refine_handler = None
         self.binary_id = ""           # sha256 of the binary being handled (from NEW_BINARY)
         
         self.orchestrator_addr = os.getenv("XBIN_ORCHESTRATOR", "localhost:50051")
@@ -200,29 +201,83 @@ class Worker:
             return resp.json()
         except: return None
 
+    def report_work(self, binary_id: str, state: str, mode: str = "analyze", detail: str = "") -> bool:
+        """Tell the orchestrator how dispatched work is going: ``running``,
+        ``done`` or ``failed``. The SDK does this around every RUN it handles."""
+        try:
+            return self._stub.ReportWork(orchestrator_pb2.WorkReport(
+                worker_id=self.worker_id, backend_name=self.name, analysis_type=self.category,
+                binary_id=binary_id or "", state=state, mode=mode, detail=detail or "")).accepted
+        except Exception as e:
+            print(f"[ERROR] Work report ({state}) failed: {e}")
+            return False
+
+    def _review(self):
+        """A verifier or ranker that joins late sees what is already on its
+        category's board, as if each result had just been posted."""
+        board = (self.get_analysis(self.category) or {}).get("results") or {}
+        for item_key, state in sorted(board.items()):
+            if self.binary_id and state.get("binary_id") not in (self.binary_id, None, ""):
+                continue
+            for hyp in state.get("hypotheses") or []:
+                self._current_item_key = item_key
+                try:
+                    self.on_update_handler(self.category, item_key, hyp, state["hypotheses"][0])
+                finally:
+                    self._current_item_key = None
+
+    def handle_run(self, event: Dict[str, Any]):
+        """Do the work a RUN event dispatches to this worker, reporting
+        progress. ``mode`` is ``analyze`` (``on_new_binary``), ``refine``
+        (``on_refine`` with the items to re-examine) or ``review``."""
+        mode = event.get("mode") or "analyze"
+        binary_id = event.get("binary_id") or ""
+        # Results posted from now on are about this binary (until the next
+        # one): post_result attaches its id.
+        self.binary_id = binary_id
+        handler = {"analyze": self.on_binary_handler, "refine": self.on_refine_handler,
+                   "review": self.on_update_handler and self._review}.get(mode)
+        if handler is None:
+            self.report_work(binary_id, "done", mode, "unsupported")
+            return
+        print(f"[*] Run ({mode}, round {event.get('round', 0)}): {event.get('filename')}")
+        self.report_work(binary_id, "running", mode)
+        try:
+            if mode == "analyze":
+                handler(event["path"], event.get("requested") or [])
+            elif mode == "refine":
+                handler(event["path"], event.get("items") or [])
+            else:
+                handler()
+        except Exception as e:
+            traceback.print_exc()
+            self.report_work(binary_id, "failed", mode, f"{type(e).__name__}: {e}")
+            return
+        self.report_work(binary_id, "done", mode)
+
     def run(self):
         print(f"[*] xbin Worker {self.name} starting event loop...")
-        if not self.register(): 
+        # Subscribe before registering: the orchestrator may dispatch work the
+        # moment this worker registers, and pub/sub keeps nothing for late
+        # subscribers.
+        pubsub = self._redis.pubsub()
+        pubsub.subscribe("xbin:events")
+        pubsub.get_message(timeout=5)               # the subscription is confirmed
+        if not self.register():
             print("[CRITICAL] Could not register. Stopping.")
             return
-        
+        print(f"[*] Subscribed to global blackboard stream.")
+        me = f"{self.category}/{self.name}"
         try:
-            pubsub = self._redis.pubsub()
-            pubsub.subscribe("xbin:events")
-            print(f"[*] Subscribed to global blackboard stream.")
-            
             for message in pubsub.listen():
                 if not self._is_running: break
                 if message["type"] == "message":
                     event = json.loads(message["data"])
-                    
-                    if event["type"] == "NEW_BINARY":
-                        # Results posted from now on are about this binary
-                        # (until the next one): post_result attaches its id.
-                        self.binary_id = event.get("binary_id") or ""
-                        if self.on_binary_handler:
-                            print(f"[*] Event: New Binary {event['filename']}")
-                            self.on_binary_handler(event["path"], event.get("requested_analyses", []))
+
+                    # NEW_BINARY only announces an upload: the orchestrator
+                    # plans the run and dispatches each worker's part as RUN.
+                    if event["type"] == "RUN" and event.get("target") == me:
+                        self.handle_run(event)
 
                     elif event["type"] == "BLACKBOARD_UPDATE" and self.on_update_handler:
                         self._current_item_key = event["item_key"]
@@ -316,6 +371,7 @@ def plugin(name: str, category: str, version: str = "1.0", is_validator: bool = 
             instance = cls()
             if hasattr(instance, 'on_new_binary'): _current_worker.on_binary_handler = instance.on_new_binary
             if hasattr(instance, 'on_update'): _current_worker.on_update_handler = instance.on_update
+            if hasattr(instance, 'on_refine'): _current_worker.on_refine_handler = instance.on_refine
             print(f"[+] Plugin decorated: {cls.__name__}")
         except Exception as e:
             print(f"[ERROR] Failed to instantiate plugin class: {e}")

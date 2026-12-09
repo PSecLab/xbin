@@ -19,6 +19,11 @@ Example::
     tiers    = ["smoke", "full"]
     e2e_timeout = 1800
     env_passthrough = ["MYTOOL_MODE"]   # forwarded to the container when set
+    consumes = ["function_boundary"]    # builds on that category's consensus
+
+    [accepts]                   # what it can analyse (see binfmt.py); omit = anything
+    formats = ["elf"]
+    arches  = ["arm", "aarch64"]
 
     [[mounts]]
     cache  = "job_outputs"
@@ -48,6 +53,13 @@ is bind-mounted at the same path inside the container (tools whose installs
 record absolute paths need that) and the variable is forwarded too. The
 manifest never names a host path itself: unset, nothing is mounted.
 ``env_passthrough`` lists further orchestrator variables to forward when set.
+
+``consumes`` lists categories whose results the plugin reads: when it is
+planned for a binary, their producers are planned too, and it runs after they
+have finished. ``[accepts]`` limits it to binaries of those container
+``formats`` (``elf``, ``pe``, ``macho``, ``raw``) and ``arches`` (``arm``,
+``aarch64``, ``x86``, ``x86_64``, ``mips``, ``riscv``, ``powerpc``, ...); the
+planner skips it, with the reason, for any other. See ``planner.py``.
 
 ``[display.<category>]`` says how results posted to ``<category>`` read on the
 dashboard, the REST API and ``libxbin`` -- the core knows no category's
@@ -129,6 +141,21 @@ def manifest_host_mounts(manifest, environ=None):
 def manifest_env_passthrough(manifest):
     names = manifest.get("env_passthrough") or []
     return [n for n in names if isinstance(n, str) and _ENV_VAR.match(n)] if isinstance(names, list) else []
+
+
+def manifest_consumes(manifest):
+    """Categories this plugin builds on (``consumes``)."""
+    return [str(c).strip() for c in _as_list(manifest.get("consumes")) if str(c).strip()]
+
+
+def manifest_accepts(manifest):
+    """``{"formats": [...], "arches": [...]}`` from ``[accepts]``, lower-cased;
+    an empty list accepts anything."""
+    section = manifest.get("accepts")
+    if not isinstance(section, dict):
+        return {"formats": [], "arches": []}
+    return {field: [str(v).strip().lower() for v in _as_list(section.get(field)) if str(v).strip()]
+            for field in ("formats", "arches")}
 
 
 def manifest_mounts(manifest, cache_dir):

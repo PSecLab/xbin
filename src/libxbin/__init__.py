@@ -25,6 +25,8 @@ from .models import (
     Finding,
     Function,
     FunctionView,
+    Plan,
+    PlanStep,
 )
 
 __version__ = "0.2.0"
@@ -61,6 +63,8 @@ __all__ = [
     "ItemDisplay",
     "LLMStatus",
     "Binary",
+    "Plan",
+    "PlanStep",
     "Answer",
     "Finding",
     "Function",

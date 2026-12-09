@@ -65,5 +65,5 @@ def test_ranker_promotes_verified_hypothesis(clean_redis):
     ranker.on_update(CAT, item, None, st["hypotheses"][0])   # verification-triggered event
     st = _state(r, item)
     assert st["hypotheses"][0]["id"] == radare["id"]
-    assert st["hypotheses"][0]["score"] == 3.0                # 1.0 raw + 2 * 0.5 + 1.0 consensus bonus
+    assert st["hypotheses"][0]["score"] == 2.85               # 0.85 weighted (radare) + 2 * 0.5 + 1.0 consensus bonus
     assert st["hypotheses"][1]["score"] == 0.9                # unverified score left alone

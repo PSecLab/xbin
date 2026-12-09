@@ -62,6 +62,9 @@ def orchestrator_server():
 
     env = os.environ.copy()
     env["PYTHONPATH"] = "src:src/xbin_orchestrator"
+    # Uploads in tests must never build or start real plugin containers: only
+    # workers already registered (the tests' own) take part in a plan.
+    env.setdefault("XBIN_AUTOSPAWN", "0")
 
     log_path = os.path.join(_REPO_ROOT, "tests", ".orchestrator.log")
     log_file = open(log_path, "w")

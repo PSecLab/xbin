@@ -38,7 +38,14 @@ class BoundaryRanker:
             # than overwriting it with the bare raw confidence.
             if not v_count:
                 continue
-            new_score = hyp.get("raw_conf", 1.0) + v_count * 0.5
+            # Start from what the producers say together: each one's weighted
+            # confidence combined as independent evidence (the board's own
+            # corroboration rule), so a ranked claim keeps its agreement.
+            doubt = 1.0
+            for s in (hyp.get("support") or {}).values():
+                doubt *= 1.0 - max(0.0, min(1.0, float(s or 0)))
+            base = round(1.0 - doubt, 3) if hyp.get("support") else hyp.get("raw_conf", 1.0)
+            new_score = base + v_count * 0.5
             if v_count >= 2:
                 new_score += 1.0
             if abs(new_score - hyp.get("score", 0)) > 0.01:

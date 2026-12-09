@@ -94,14 +94,16 @@ def test_upload_identifies_the_binary(clean_redis):
 
 
 def test_sdk_attributes_posts_to_the_binary_its_handling(clean_redis):
-    # A real worker event loop: NEW_BINARY carries the id, the handler posts
-    # without mentioning it, and the item ends up attributed to that binary.
+    # A real worker event loop: the RUN dispatched to it carries the id, the
+    # handler posts without mentioning it, and the item ends up attributed to
+    # that binary.
     w = Worker(name="evt_tool", category="signature_matching", version="1.0")
     w.on_binary_handler = lambda path, goals: w.post_result(0x40, {"known_function": "f"}, 1.0)
     threading.Thread(target=w.run, daemon=True).start()
     time.sleep(1.0)
-    clean_redis.publish("xbin:events", json.dumps({"type": "NEW_BINARY", "filename": "x", "path": "/x",
-                                                   "requested_analyses": [], "binary_id": "feedbeef"}))
+    clean_redis.publish("xbin:events", json.dumps({"type": "RUN", "target": "signature_matching/evt_tool",
+                                                   "mode": "analyze", "filename": "x", "path": "/x",
+                                                   "requested": [], "binary_id": "feedbeef"}))
     end = time.time() + 5
     while time.time() < end and not clean_redis.get("xbin:bb:signature_matching:0x40"):
         time.sleep(0.05)

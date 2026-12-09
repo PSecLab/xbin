@@ -19,6 +19,10 @@ class PluginInfo:
     # tiers the plugin belongs to.
     weight: float = 0.5
     tiers: List[str] = field(default_factory=list)
+    # Also declared there: the categories whose results it builds on, and the
+    # binaries it can analyse ({"formats": [...], "arches": [...]}; empty = any).
+    consumes: List[str] = field(default_factory=list)
+    accepts: Dict[str, List[str]] = field(default_factory=dict)
 
 @dataclass
 class VerificationStamp:
@@ -196,11 +200,68 @@ class FunctionBoundary:
 # --------------------------------------------------------------------------- #
 @dataclass
 class Binary:
-    """An uploaded binary. ``id`` is the sha256 of its bytes."""
+    """An uploaded binary. ``id`` is the sha256 of its bytes; ``format``
+    (elf/pe/macho/raw) and ``arch`` come from its header; ``requested`` is what
+    was asked for (empty: everything that applies)."""
     id: str
     filename: str = ""
     size: int = 0
     uploaded_at: str = ""
+    format: str = ""
+    arch: str = ""
+    bits: Optional[int] = None
+    endian: Optional[str] = None
+    requested: List[str] = field(default_factory=list)
+
+    FIELDS = ("id", "filename", "size", "uploaded_at", "format", "arch", "bits", "endian", "requested")
+
+    @classmethod
+    def from_dict(cls, b: Dict[str, Any]) -> "Binary":
+        return cls(**{k: b[k] for k in cls.FIELDS if k in b})
+
+
+# --------------------------------------------------------------------------- #
+# The analysis plan of a binary (/api/v1/plan): which plugins analyse it, in
+# what order, and how far they are. See docs/architecture.md#planning.
+# --------------------------------------------------------------------------- #
+@dataclass
+class PlanStep:
+    """One plugin's part. ``role``: producer / verifier / ranker. ``state``:
+    waiting, dispatched, running, done, failed, skipped (``reason`` says why),
+    or reactive (verifiers and rankers, which react to results)."""
+    key: str
+    name: str
+    category: str
+    role: str
+    state: str
+    reason: Optional[str] = None
+    detail: Optional[str] = None
+    mode: Optional[str] = None
+    consumes: List[str] = field(default_factory=list)
+    refines: Optional[bool] = None
+
+
+@dataclass
+class Plan:
+    """``categories`` maps each planned category to why it is included
+    (requested, everything, or the input of a plugin); ``unserved`` the ones no
+    installed plugin can produce for this binary. ``phase``: analyzing,
+    refining (``round`` n), complete."""
+    binary_id: str
+    phase: str
+    round: int
+    categories: Dict[str, str]
+    steps: Dict[str, PlanStep]
+    unserved: Dict[str, str] = field(default_factory=dict)
+    requested: List[str] = field(default_factory=list)
+    facts: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def complete(self) -> bool:
+        return self.phase == "complete"
+
+    def by_state(self, state: str) -> List[PlanStep]:
+        return [s for s in self.steps.values() if s.state == state]
 
 
 @dataclass

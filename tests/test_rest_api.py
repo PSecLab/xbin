@@ -1,7 +1,7 @@
 """REST-surface tests (Docker-free).
 
 Exercises the orchestrator's HTTP API against the session orchestrator: the
-upload endpoint's NEW_BINARY publish, plugin discovery/metadata shape, health,
+upload endpoint's NEW_BINARY publish and plan, plugin discovery/metadata shape, health,
 and the empty-blackboard responses. Uses tiny in-memory dummy files (never the
 real 2MB firmware) so it stays hermetic and fast.
 """
@@ -63,7 +63,7 @@ def test_upload_publishes_new_binary(rest_base, clean_redis):
             data={"requested_analyses": goals},
             timeout=30,
         )
-        assert resp.json() == {"status": "success"}
+        assert resp.json()["status"] == "success"
 
         event = None
         deadline = time.time() + 5
@@ -95,7 +95,7 @@ def test_upload_with_reference_writes_sibling(rest_base, clean_redis):
             data={"requested_analyses": "signature_matching"},
             timeout=30,
         )
-        assert resp.json() == {"status": "success"}
+        assert resp.json()["status"] == "success"
         # Saved as <stem>.reference regardless of the uploaded name (main.py:151).
         ref_path = os.path.join(UPLOADS, "e2e_dummy_ref.reference")
         assert os.path.exists(ref_path)

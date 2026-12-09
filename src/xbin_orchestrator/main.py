@@ -36,16 +36,22 @@ except (ImportError, ValueError):
 try:
     from plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, collect_display_specs,
                                  manifest_llm, manifest_mounts, manifest_shm_size, read_manifest,
-                                 manifest_host_mounts, manifest_env_passthrough)
+                                 manifest_host_mounts, manifest_env_passthrough,
+                                 manifest_consumes, manifest_accepts)
+    import binfmt
     import display
     import llm
+    import planner
     import standards
 except ImportError:
     from .plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, collect_display_specs,
                                   manifest_llm, manifest_mounts, manifest_shm_size, read_manifest,
-                                  manifest_host_mounts, manifest_env_passthrough)
+                                  manifest_host_mounts, manifest_env_passthrough,
+                                  manifest_consumes, manifest_accepts)
+    from . import binfmt
     from . import display
     from . import llm
+    from . import planner
     from . import standards
 
 # ==========================================
@@ -91,6 +97,20 @@ WORKER_ENV_PASSTHROUGH = tuple(
     v.strip() for v in os.getenv("XBIN_WORKER_ENV_PASSTHROUGH", "").split(",") if v.strip()
 )
 
+# Planning (see planner.py). With nothing requested, a binary gets every
+# analysis an installed plugin can produce for it; the plugins a plan needs are
+# started on demand (XBIN_AUTOSPAWN=0: only plugins already running take part).
+# After the first pass, up to XBIN_REFINE_ROUNDS rounds ask tools to re-examine
+# disputed, failed or single-source results, at most XBIN_REFINE_MAX_ITEMS
+# items per tool per round.
+AUTOSPAWN = os.getenv("XBIN_AUTOSPAWN", "1") != "0"
+REFINE_ROUNDS = int(os.getenv("XBIN_REFINE_ROUNDS", "2"))
+REFINE_MAX_ITEMS = int(os.getenv("XBIN_REFINE_MAX_ITEMS", "1000"))
+# A planned plugin that has not registered this long after planning (image
+# builds included), or a worker silent this long mid-run, is given up on.
+START_TIMEOUT = float(os.getenv("XBIN_START_TIMEOUT", "3600"))
+WORKER_TIMEOUT = float(os.getenv("XBIN_WORKER_TIMEOUT", "60"))
+
 # Per-backend consensus weights (multiplied into each result's raw confidence).
 # Deliberately NOT a literal table: each plugin declares its own weight in its
 # `xbin-plugin.toml`, so adding or retuning a tool never touches the core. The
@@ -132,6 +152,15 @@ MARGIN_THRESHOLD = 0.05
 # and records the problems on the hypothesis (`schema_errors`).
 SCHEMA_MODE = "warn" if os.getenv("XBIN_SCHEMA_MODE", "strict").strip().lower() == "warn" else "strict"
 
+def _corroborated(support):
+    """A claim's score from each producer's weighted confidence, combined as
+    independent evidence: 1 - prod(1 - s). One producer keeps its own score;
+    every further tool that makes the same claim raises it, never past 1."""
+    doubt = 1.0
+    for s in support.values():
+        doubt *= 1.0 - max(0.0, min(1.0, float(s or 0)))
+    return round(1.0 - doubt, 3)
+
 def _consensus_status(hypotheses):
     """CONFLICTED when the top two hypotheses make different claims and their
     score gap is within MARGIN_THRESHOLD; otherwise RESOLVED. A hypothesis id is
@@ -160,15 +189,18 @@ def _item_lock(bb_key):
             lock = _item_locks[bb_key] = threading.Lock()
         return lock
 
-def _register_binary(path, filename):
+def _register_binary(path, filename, requested=()):
     """Record an uploaded binary under its identity (sha256 of its bytes) and
-    make it the current one. Results are attributed to a binary by this id."""
+    make it the current one. Results are attributed to a binary by this id.
+    The record carries what kind of binary it is (binfmt.identify) and the
+    analyses asked for."""
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     binary = {"id": h.hexdigest(), "filename": filename, "size": os.path.getsize(path),
-              "uploaded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+              "uploaded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+              **binfmt.identify(path), "requested": list(requested)}
     r.hset("xbin:binaries", binary["id"], json.dumps(binary))
     r.set("xbin:current_binary", binary["id"])
     return binary
@@ -176,6 +208,206 @@ def _register_binary(path, filename):
 def _binary(binary_id):
     raw = r.hget("xbin:binaries", binary_id) if binary_id else None
     return json.loads(raw) if raw else None
+
+# ------------------------------------------------------------------ plans --
+# One plan per binary (planner.py): which plugins analyse it, in what order,
+# and what they are asked to improve. Stored at xbin:plan:<binary id>; every
+# change happens under the plan's lock, and RUN events go out after it is saved.
+
+def _plan_lock(binary_id):
+    return _item_lock(f"plan:{binary_id}")
+
+def _load_plan(binary_id):
+    raw = r.get(f"xbin:plan:{binary_id}") if binary_id else None
+    return json.loads(raw) if raw else None
+
+def _save_plan(plan):
+    r.set(f"xbin:plan:{plan['binary_id']}", json.dumps(plan))
+    r.sadd("xbin:plans", plan["binary_id"])
+
+def _alive_workers():
+    """``category/name`` of every registered worker that is heartbeating."""
+    health, now, alive = r.hgetall("xbin:worker_health"), time.time(), set()
+    for worker_id, info in r.hgetall("xbin:active_workers").items():
+        try:
+            h = json.loads(health.get(worker_id) or "{}")
+        except ValueError:
+            continue
+        if now - h.get("last_heartbeat", 0) < 15 and h.get("message") != "SHUTDOWN" and ":" in info:
+            alive.add(info.replace(":", "/", 1))
+    return alive
+
+def _plugin_spec(p):
+    return planner.spec(p["name"], p["category"], is_validator=p.get("is_validator", False),
+                        is_ranker=p.get("is_ranker", False), consumes=p.get("consumes") or [],
+                        accepts=p.get("accepts") or {})
+
+def _boards(binary_id, categories):
+    """This binary's items in ``categories``: {category: {item_key: state}}."""
+    out = {}
+    for cat in categories:
+        board = {}
+        for key in r.scan_iter(f"xbin:bb:{cat}:*", count=500):
+            raw = r.get(key)
+            if not raw:
+                continue
+            state = json.loads(raw)
+            if state.get("binary_id") in (binary_id, None, ""):
+                board[key.split(":", 3)[3]] = state
+        out[cat] = board
+    return out
+
+def _run_event(binary, plan, key, mode, items=None):
+    st = plan["steps"][key]
+    st.update(state="dispatched", mode=mode, since=time.time())
+    return {"type": "RUN", "target": key, "mode": mode, "round": plan["round"],
+            "binary_id": binary["id"], "filename": binary["filename"],
+            "path": f"/app/uploads/{binary['filename']}",
+            "requested": sorted(plan["categories"]), "items": items or []}
+
+def _advance(binary_id):
+    """Dispatch whatever can run now; when every producer has finished, start
+    a refinement round or complete the plan."""
+    events = []
+    with _plan_lock(binary_id):
+        plan, binary = _load_plan(binary_id), _binary(binary_id)
+        if not plan or not binary or plan["phase"] == "complete":
+            return
+        alive = _alive_workers()
+        for key in planner.runnable(plan):
+            if key in alive:
+                events.append(_run_event(binary, plan, key, "analyze"))
+        if planner.settled(plan):
+            assignments = {}
+            if plan["round"] < REFINE_ROUNDS:
+                work = planner.needs_work(plan, _boards(binary_id, plan["categories"]))
+                assignments = {k: v for k, v in planner.assign(plan, work, REFINE_MAX_ITEMS).items() if k in alive}
+            if assignments:
+                plan["round"] += 1
+                plan["phase"] = "refining"
+                for key, items in assignments.items():
+                    events.append(_run_event(binary, plan, key, "refine", items))
+                sys_log(f"Plan {binary_id[:12]}: refinement round {plan['round']}: "
+                        + ", ".join(f"{k} ({len(v)} items)" for k, v in assignments.items()))
+            else:
+                plan["phase"] = "complete"
+                plan["completed_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                events.append({"type": "PLAN_COMPLETE", "binary_id": binary_id, "summary": planner.summary(plan)})
+                sys_log(f"Plan {binary_id[:12]} complete: {planner.summary(plan)['steps']}")
+        _save_plan(plan)
+    for event in events:
+        if event["type"] == "RUN":
+            sys_log(f"Dispatch: {event['target']} {event['mode']} {binary['filename']}"
+                    + (f" ({len(event['items'])} items)" if event["items"] else ""))
+        r.publish("xbin:events", json.dumps(event))
+
+def _plan_binary(binary, requested, background_tasks=None):
+    """Plan ``binary`` against the installed plugins, start what the plan
+    needs, and dispatch what can run."""
+    plugins = {f"{p['category']}/{p['name']}": p for p in list_available_plugins()["plugins"]}
+    plan = planner.build_plan(binary, requested, [_plugin_spec(p) for p in plugins.values()])
+    alive = _alive_workers()
+    for key, st in plan["steps"].items():
+        st["since"] = time.time()
+        if st["state"] not in ("waiting", "reactive") or key in alive:
+            continue
+        status = plugins.get(key, {}).get("status")
+        if status in ("RUNNING", "BUILDING", "STARTING"):
+            continue
+        if AUTOSPAWN and background_tasks is not None:
+            sys_log(f"Starting {key} for {binary['filename']}")
+            background_tasks.add_task(bg_start_plugin, st["name"], st["category"])
+        elif st["role"] == "producer":
+            st.update(state="skipped", reason="not running (start it to include it)")
+    with _plan_lock(binary["id"]):
+        _save_plan(plan)
+    sys_log(f"Plan {binary['id'][:12]} ({binary['format']}/{binary['arch']}): "
+            + ", ".join(f"{k} {st['state']}" for k, st in sorted(plan["steps"].items()))
+            + (f"; unserved: {plan['unserved']}" if plan["unserved"] else ""))
+    return plan
+
+def _worker_joined(category, name, is_validator=False, is_ranker=False):
+    """A worker registered: give it its part of every unfinished plan (and of
+    the current binary's plan, which it joins if it was not in it). A step it
+    was running when it went away runs again."""
+    key, current = f"{category}/{name}", r.get("xbin:current_binary")
+    spec = None
+    for binary_id in r.smembers("xbin:plans"):
+        events = []
+        with _plan_lock(binary_id):
+            plan, binary = _load_plan(binary_id), _binary(binary_id)
+            if not plan or not binary or (plan["phase"] == "complete" and binary_id != current):
+                continue
+            st = plan["steps"].get(key)
+            if st is None:
+                if binary_id != current:
+                    continue
+                if spec is None:
+                    info = next((p for p in list_available_plugins()["plugins"]
+                                 if p["name"] == name and p["category"] == category), None)
+                    spec = _plugin_spec(info) if info else planner.spec(
+                        name, category, is_validator=is_validator, is_ranker=is_ranker)
+                ok, why = planner.accepts(spec, binary)
+                planner.add_step(plan, spec, "waiting" if ok else "skipped")
+                st = plan["steps"][key]
+                st.update(reason=why, since=time.time())
+                if ok and st["role"] == "producer":
+                    plan["phase"] = "analyzing"
+                    sys_log(f"Plan {binary_id[:12]}: {key} joined")
+            if st["role"] == "producer":
+                if st["state"] in ("dispatched", "running") or (
+                        st["state"] == "skipped" and str(st.get("reason", "")).startswith("not running")):
+                    st.update(state="waiting", reason=None, since=time.time())
+            elif any(_boards(binary_id, [category]).values()):
+                events.append(_run_event(binary, plan, key, "review"))
+                st["state"] = "reactive"
+            _save_plan(plan)
+        for event in events:
+            r.publish("xbin:events", json.dumps(event))
+        _advance(binary_id)
+
+def _give_up(key, reason, states=("waiting", "dispatched", "running")):
+    """Mark ``key``'s unfinished steps failed in every open plan."""
+    for binary_id in r.smembers("xbin:plans"):
+        changed = False
+        with _plan_lock(binary_id):
+            plan = _load_plan(binary_id)
+            st = plan and plan["steps"].get(key)
+            if st and plan["phase"] != "complete" and st["state"] in states:
+                st.update(state="done" if st.get("mode") == "refine" else "failed", detail=reason)
+                if st.get("mode") == "refine":
+                    st["refines"] = False
+                _save_plan(plan)
+                changed = True
+        if changed:
+            sys_log(f"Plan {binary_id[:12]}: {key} {reason}")
+            _advance(binary_id)
+
+def _plan_watchdog():
+    """Give up on planned plugins that never came up and on workers that went
+    silent mid-run, so the plans waiting on them can finish."""
+    while True:
+        time.sleep(10)
+        try:
+            alive, now = _alive_workers(), time.time()
+            for binary_id in r.smembers("xbin:plans"):
+                plan = _load_plan(binary_id)
+                if not plan or plan["phase"] == "complete":
+                    continue
+                for key, st in plan["steps"].items():
+                    idle = now - st.get("since", now)
+                    if key in alive:
+                        # Alive but never took the work (busy with another
+                        # binary for that long, or an SDK that predates RUN).
+                        if st["state"] == "dispatched" and idle > START_TIMEOUT:
+                            _give_up(key, f"never acknowledged its dispatch ({int(idle)}s)", ("dispatched",))
+                        continue
+                    if st["state"] == "waiting" and idle > START_TIMEOUT:
+                        _give_up(key, f"never came up ({int(idle)}s)", ("waiting",))
+                    elif st["state"] in ("dispatched", "running") and idle > WORKER_TIMEOUT:
+                        _give_up(key, "worker stopped responding", ("dispatched", "running"))
+        except Exception as e:
+            print(f"[plan watchdog] {e}")
 
 def _canonical_item_key(category, item_key):
     """The blackboard key for ``item_key``: canonical address form in a
@@ -359,21 +591,20 @@ async def upload_binary(background_tasks: BackgroundTasks, file: UploadFile = Fi
         else:
             sys_log(f"Upload: reference '{reference_name}' not found in library; using baked default")
     analyses = [a.strip() for a in requested_analyses.split(",") if a.strip()]
-    binary = _register_binary(file_path, file.filename)
-    sys_log(f"Upload: {file.filename} (sha256 {binary['id'][:12]}...) for {analyses}")
+    binary = _register_binary(file_path, file.filename, analyses)
+    sys_log(f"Upload: {file.filename} (sha256 {binary['id'][:12]}..., {binary['format']}/{binary['arch']}) "
+            f"for {analyses or 'everything that applies'}")
 
-    # Auto-spawn plugin containers for any requested analysis categories if currently STOPPED
-    if analyses:
-        avail_resp = list_available_plugins()
-        for p in avail_resp.get("plugins", []):
-            if p["category"] in analyses:
-                if p.get("status") not in ["RUNNING", "BUILDING", "STARTING"]:
-                    sys_log(f"Auto-spawning plugin container: {p['category']}/{p['name']}")
-                    background_tasks.add_task(bg_start_plugin, p["name"], p["category"])
-
+    # Plan the analyses (nothing requested: everything an installed plugin can
+    # do for this binary, plus what those plugins build on), start the plugins
+    # the plan needs, and dispatch what can run. NEW_BINARY only announces it.
+    plan = _plan_binary(binary, analyses, background_tasks)
     r.publish("xbin:events", json.dumps({"type": "NEW_BINARY", "filename": file.filename, "path": f"/app/uploads/{file.filename}",
-                                         "requested_analyses": analyses, "binary_id": binary["id"]}))
-    return {"status": "success", "binary_id": binary["id"]}
+                                         "requested_analyses": analyses, "binary_id": binary["id"],
+                                         "categories": sorted(plan["categories"])}))
+    _advance(binary["id"])
+    return {"status": "success", "binary_id": binary["id"], "plan": planner.summary(plan),
+            "categories": plan["categories"], "unserved": plan["unserved"]}
 
 @app.get("/api/v1/plugins/{name}/logs")
 def get_plugin_logs(name: str, category: str):
@@ -420,9 +651,12 @@ def get_merged_worker_logs(tail: int = 80):
 @app.get("/api/v1/plugins/available")
 def list_available_plugins():
     cmd = ["docker", "ps", "-a", "--filter", "name=xbin-worker-", "--format", "{{.Names}}|{{.Status}}|{{.State}}"]
-    res = subprocess.run(cmd, capture_output=True, text=True)
+    try:
+        res_out = subprocess.run(cmd, capture_output=True, text=True).stdout
+    except OSError:                     # no docker CLI: plugins are still discoverable
+        res_out = ""
     docker_data = {}
-    for line in res.stdout.splitlines():
+    for line in res_out.splitlines():
         name, status, state = line.split("|")
         docker_data[name.replace("xbin-worker-", "")] = {"status": status, "state": state}
     available = []
@@ -586,7 +820,8 @@ def _get_plugin_info(root, name, category, docker_data, health_data, now):
     return {"name": name, "category": category, "status": status, "health": health_status,
             "last_beat": last_beat, "error": saved.get("error"), "is_validator": is_validator,
             "is_ranker": is_ranker, "display_name": display_name or name, "description": description,
-            "weight": weight, "tiers": [str(t) for t in manifest.get("tiers", []) or []]}
+            "weight": weight, "tiers": [str(t) for t in manifest.get("tiers", []) or []],
+            "consumes": manifest_consumes(manifest), "accepts": manifest_accepts(manifest)}
 
 def _plugin_matches(root, name, category):
     static_cat, static_name = get_static_plugin_info(root)
@@ -716,6 +951,7 @@ def bg_start_plugin(name: str, category: str):
         subprocess.run(run_cmd, check=True, stdout=subprocess.DEVNULL)
     except Exception as e:
         sys_log(f"Fail {name}: {e}"); set_plugin_state(name, category, "ERROR", error=str(e))
+        _give_up(f"{category}/{name}", f"could not start: {e}", ("waiting",))
 
 # The packages a plugin build context receives under src/. Located from where
 # they are actually imported -- never relative to the working directory, which
@@ -796,6 +1032,18 @@ def get_binaries():
     binaries = [json.loads(v) for v in r.hvals("xbin:binaries")]
     return {"current": r.get("xbin:current_binary"),
             "binaries": sorted(binaries, key=lambda b: b.get("uploaded_at", ""))}
+
+@app.get("/api/v1/plan")
+def get_plan(binary_id: str = ""):
+    """A binary's analysis plan (default: the current binary's): which plugins
+    were chosen and why, where each one is, and refinement progress."""
+    binary_id = binary_id or r.get("xbin:current_binary") or ""
+    plan = _load_plan(binary_id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail=f"no plan for binary {binary_id or '(none uploaded)'}")
+    plan = dict(plan, summary=planner.summary(plan))
+    plan.pop("asked", None)
+    return plan
 
 @app.get("/api/v1/functions")
 def get_functions(binary_id: str = ""):
@@ -1024,15 +1272,17 @@ def dashboard():
                         <div id="refl" style="font-size:0.62rem; color:var(--muted); margin-top:0.25rem;"></div>
                     </div>
                     <div style="margin-top:1rem; padding-top:1rem; border-top:1px solid var(--border);">
+                        <div style="font-size:0.62rem; color:var(--muted); margin-bottom:0.4rem;">Nothing ticked: every analysis that applies to this binary.</div>
                         <div style="display:grid; grid-template-columns: 1fr 1fr; gap:0.4rem;">
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="signature_matching" checked> Signature Matching</label>
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="equation_recovery" checked> Equation Recovery</label>
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="cfg_generation" checked> CFG Generation</label>
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="function_boundary" checked> Boundaries</label>
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="symbol_matching" checked> Symbols</label>
+                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="signature_matching"> Signature Matching</label>
+                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="equation_recovery"> Equation Recovery</label>
+                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="cfg_generation"> CFG Generation</label>
+                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="function_boundary"> Boundaries</label>
+                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="symbol_matching"> Symbols</label>
                         </div>
                     </div>
                     <button class="btn btn-primary" style="width:100%; margin-top:1rem; background:var(--success)" onclick="upload()">🚀 Start Analysis</button>
+                    <div id="plan-status" style="margin-top:0.8rem; font-size:0.68rem;"></div>
                 </div>
                 <div id="plugin-list"></div>
             </aside>
@@ -1328,6 +1578,25 @@ def dashboard():
             }
             
             let isOffline = false;
+            // The current binary's plan: each planned tool, where it is, and why.
+            async function renderPlan() {
+                const el = document.getElementById('plan-status');
+                const res = await fetch('/api/v1/plan');
+                if (!res.ok) { el.innerHTML = ''; return; }
+                const plan = await res.json();
+                const esc = t => String(t ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+                const colour = {done:'var(--success)', running:'var(--accent)', dispatched:'var(--accent)', failed:'var(--danger)', skipped:'var(--muted)', waiting:'var(--muted)', reactive:'var(--muted)'};
+                const phase = plan.phase === 'refining' ? `refining (round ${plan.round})` : plan.phase;
+                let html = `<div style="color:var(--muted); text-transform:uppercase; letter-spacing:0.05em; margin-bottom:0.3rem;">Plan: ${esc(phase)} · ${esc(plan.facts.format)}/${esc(plan.facts.arch)}</div>`;
+                for (const [key, st] of Object.entries(plan.steps).sort()) {
+                    const why = st.reason || st.detail || '';
+                    html += `<div style="display:flex; justify-content:space-between; gap:0.4rem;" title="${esc(why)}"><span style="font-family:monospace; overflow:hidden; text-overflow:ellipsis;">${esc(key)}</span><span style="color:${colour[st.state] || 'var(--text)'}">${esc(st.state)}${st.mode === 'refine' && st.state !== 'done' ? ' (refine)' : ''}</span></div>`;
+                }
+                for (const [cat, why] of Object.entries(plan.unserved || {})) {
+                    html += `<div style="color:var(--muted)">${esc(cat)}: ${esc(why)}</div>`;
+                }
+                if (el.innerHTML !== html) el.innerHTML = html;
+            }
             async function refresh() {
                 try {
                     const pRes = await fetch('/api/v1/plugins/available'); 
@@ -1378,6 +1647,7 @@ def dashboard():
                             if (section.innerHTML !== tableHtml) { section.innerHTML = tableHtml; section.style.animation = 'glow-pulse 0.5s ease-out'; }
                         }
                     }
+                    await renderPlan();
                     const badge = document.getElementById('orc-health');
                     if(badge) { badge.className = 'badge badge-running'; badge.innerText = 'Orchestrator: OK'; }
                 } catch(e) {
@@ -1423,7 +1693,35 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
 
         type_str = "[VALIDATOR]" if request.is_validator else "[RANKER]" if request.is_ranker else ""
         sys_log(f"Handshake: {request.worker_id} {type_str}")
+        # Its part of the open plans is dispatched once it has registered (the
+        # SDK subscribes to events before registering, so nothing is missed).
+        threading.Thread(target=_worker_joined, daemon=True,
+                         args=(request.analysis_type, request.backend_name,
+                               request.is_validator, request.is_ranker)).start()
         return orchestrator_pb2.RegisterResponse(success=True)
+
+    def ReportWork(self, request, context):
+        key = f"{request.analysis_type.strip()}/{request.backend_name}"
+        binary_id, mode, state = request.binary_id, request.mode or "analyze", request.state
+        with _plan_lock(binary_id):
+            plan = _load_plan(binary_id)
+            st = plan and plan["steps"].get(key)
+            if not st:
+                return orchestrator_pb2.WorkReportResponse(accepted=False)
+            st["since"] = time.time()
+            if state == "running":
+                st["state"] = "running" if st["role"] == "producer" else st["state"]
+            elif mode == "analyze":
+                st.update(state="done" if state == "done" else "failed", detail=request.detail or None)
+            elif mode == "refine":
+                st["state"] = "done"           # its analysis stands; refining is extra
+                if state == "failed" or request.detail == "unsupported":
+                    st.update(refines=False, refine_detail=request.detail or None)
+            _save_plan(plan)
+        if state != "running":
+            sys_log(f"Work {state}: {key} {mode}" + (f" ({request.detail})" if request.detail else ""))
+            threading.Thread(target=_advance, args=(binary_id,), daemon=True).start()
+        return orchestrator_pb2.WorkReportResponse(accepted=True)
 
     def Heartbeat(self, request, context):
         worker_info = r.hget("xbin:active_workers", request.worker_id)
@@ -1486,19 +1784,32 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
 
             # Deduplication: Check if this data already exists as a hypothesis
             existing = next((h for h in state["hypotheses"] if h.get("id") == hyp_id), None)
+            contribution = round(request.confidence * weight, 3)
             if existing:
+                # Same claim from another tool: corroboration. Each producer's
+                # weighted confidence is kept (`support`), and its own payload
+                # when it differs (`evidence`: e.g. its own programs), and the
+                # score combines them -- unless a ranker has set it.
                 producers = existing.setdefault("producers", [])
+                support = existing.setdefault("support", {existing.get("backend"): existing.get("score", 0)})
+                support[request.backend_name] = max(support.get(request.backend_name) or 0, contribution)
                 if request.backend_name not in producers:
                     producers.append(request.backend_name)
+                    if data != existing.get("data"):
+                        existing.setdefault("evidence", {})[request.backend_name] = data
+                    sys_log(f"Corroborated: {request.backend_name} agrees on {cat}/{item_key} ({', '.join(producers)})")
+                if not existing.get("ranked"):
+                    existing["score"] = _corroborated(support)
                 new_hyp = existing
             else:
                 new_hyp = {
                     "id": hyp_id,
                     "data": data,
-                    "score": round(request.confidence * weight, 3),
+                    "score": contribution,
                     "raw_conf": round(request.confidence, 3),
                     "backend": request.backend_name,
-                    "producers": [request.backend_name]
+                    "producers": [request.backend_name],
+                    "support": {request.backend_name: contribution},
                 }
                 if schema_errors:
                     new_hyp["schema_errors"] = schema_errors
@@ -1615,6 +1926,7 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
                 return orchestrator_pb2.UpdateRankResponse(accepted=False)
 
             target_hyp["score"] = round(request.new_score, 3)
+            target_hyp["ranked"] = request.backend_name   # corroboration no longer rescores it
             state["hypotheses"] = sorted(state["hypotheses"], key=lambda x: x["score"], reverse=True)
             status = _consensus_status(state["hypotheses"])
             state["status"] = status
@@ -1677,6 +1989,7 @@ def main():
     server = grpc.server(futures.ThreadPoolExecutor(max_workers=10))
     orchestrator_pb2_grpc.add_OrchestratorServiceServicer_to_server(XbinOrchestratorServicer(), server)
     server.add_insecure_port(GRPC_PORT); server.start()
+    threading.Thread(target=_plan_watchdog, daemon=True).start()
     sys_log("xbin Multi-Analysis Engine Online")
     
     # Only open browser if the flag isn't set

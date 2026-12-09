@@ -37,3 +37,7 @@ details = [
   { field = "recovered_expression", label = "Raw SMT2" },
   { field = "output_dir", label = "Output" },
 ]
+
+# The Morpheus stack is tuned for ARM Cortex-M firmware (ELF or raw flash).
+[accepts]
+arches = ["arm"]
