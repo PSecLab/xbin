@@ -1,0 +1,7 @@
+name     = "lief_imports"
+category = "imports"
+# Lists the binary's imported symbols with their library, version and slot (ELF, PE, Mach-O).
+weight   = 0.95
+
+[display.imports]
+headline = ["from {library}", "{kind}"]

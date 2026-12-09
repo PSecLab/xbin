@@ -163,7 +163,7 @@ Called every time the blackboard changes. Use this to build collaborative tools,
 
 #### `xbin.post_result(item_key, data, confidence, category=None)`
 Submit a new producer hypothesis. Returns `True` if it was recorded.
-- `item_key`: The subject. In a known category, the function's entry address (an `int` or a hex string; the orchestrator canonicalizes it).
+- `item_key`: The subject. In a known category, what its items are: a function's entry address or another address (an `int` or a hex string), a symbol name, or a property name; the orchestrator canonicalizes it (see [Result formats](result_formats.md)).
 - `data`: A JSON-serializable object. In a known category it must follow the category's [standard result format](result_formats.md); a result that breaks it is rejected, and `post_result` returns `False` and prints the reasons.
 - `confidence`: Your certainty (0.0 to 1.0).
 - `category`: Post to another category than the plugin's own.

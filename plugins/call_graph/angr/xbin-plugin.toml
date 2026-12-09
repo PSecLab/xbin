@@ -1,0 +1,4 @@
+name     = "angr_callgraph"
+category = "call_graph"
+# Lists each function's direct callees from angr's fast CFG call sites.
+weight   = 0.85

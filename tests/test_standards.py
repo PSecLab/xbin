@@ -24,12 +24,130 @@ def test_canonical_address(raw, canonical):
     assert st.canonical_address(raw) == canonical
 
 
+KNOWN = {
+    # per function
+    "function_boundary": "function", "cfg_generation": "function", "signature_matching": "function",
+    "symbol_matching": "function", "equation_recovery": "function", "function_prototype": "function",
+    "call_graph": "function", "decompilation": "function", "function_capabilities": "function",
+    # per address, symbol or property
+    "indirect_branch": "address", "strings": "address", "imports": "symbol", "exports": "symbol",
+    "binary_properties": "property",
+}
+
+
 def test_every_known_category_is_described():
-    described = st.describe()["categories"]
-    assert set(described) == {"function_boundary", "cfg_generation", "signature_matching",
-                              "symbol_matching", "equation_recovery"}
+    body = st.describe()
+    described = body["categories"]
+    assert {name: spec["item"] for name, spec in described.items()} == KNOWN
+    assert set(body["item_kinds"]) == {"function", "address", "symbol", "property"}
     for spec in described.values():
-        assert spec["question"] and spec["claim"] and spec["fields"]
+        assert spec["question"] and spec["claim"] and spec["fields"] and spec["item_key"]
+    assert [n for n, spec in described.items() if not spec["compared"]] == ["decompilation"]
+    assert set(described["binary_properties"]["vocabulary"]) >= {"entry", "nx", "pie", "canary", "relro"}
+
+
+@pytest.mark.parametrize("category, raw, canonical", [
+    ("imports", "printf@GLIBC_2.2.5", "printf"), ("imports", "memcpy@@GLIBC_2.14", "memcpy"),
+    ("exports", " main ", "main"), ("imports", "_Sleep@4", "_Sleep@4"), ("imports", "", None),
+    ("imports", 7, None), ("binary_properties", "PIE", "pie"), ("binary_properties", "colour", None),
+    ("strings", "0x00402000", "0x402000"), ("strings", "s_hello", None),
+    ("my_new_analysis", "anything", "anything"),
+])
+def test_item_keys_by_kind(category, raw, canonical):
+    assert st.canonical_key(category, raw) == canonical
+
+
+def test_bad_keys_say_what_the_item_is():
+    assert "symbol name" in st.check("imports", "", {}).errors[0]
+    assert "must name a property (entry, nx" in st.check("binary_properties", "colour", {"value": 1}).errors[0]
+    assert "must be an address" in st.check("strings", "s_1", {"value": "x", "encoding": "ascii"}).errors[0]
+
+
+@pytest.mark.parametrize("ctype, cls", [
+    ("int", "int"), ("unsigned long", "int"), ("int64_t", "int"), ("undefined8", "unknown"),
+    ("char *", "pointer"), ("char * *", "pointer"), ("const char *", "pointer"), ("int (*)()", "pointer"),
+    ("LPVOID", "pointer"), ("HANDLE", "pointer"), ("void", "void"), ("double", "float"),
+    ("long double", "float"), ("struct point", "aggregate"), ("enum color", "int"), ("pid_t", "int"),
+    ("FILE", "unknown"), ("", "unknown"),
+])
+def test_type_classes(ctype, cls):
+    assert st.type_class(ctype) == cls
+
+
+def test_prototype_claim_is_the_shape_types_are_evidence():
+    a = st.check("function_prototype", "0x10", {"return_type": "long", "parameters": [
+        {"name": "p", "type": "char *"}, {"type": "int"}]})
+    b = st.check("function_prototype", "0x10", {"return_type": "undefined8", "parameters": [
+        {"type": "undefined8"}, {"type": "uint32_t", "location": "register:esi"}]})
+    assert not a.errors and not b.errors
+    assert st.claim("function_prototype", a.data) == st.claim("function_prototype", b.data) \
+        == {"arity": 2, "variadic": False}
+    assert [p["class"] for p in a.data["parameters"]] == ["pointer", "int"]
+    assert a.data["return_class"] == "int" and b.data["return_class"] == "unknown"
+    varargs = st.check("function_prototype", "0x10", {"return_type": "int", "variadic": True,
+                                                      "parameters": [{"type": "char *"}, {"type": "int"}]})
+    assert st.hypothesis_id("function_prototype", varargs.data) != st.hypothesis_id("function_prototype", a.data)
+
+
+def test_an_empty_list_is_an_answer():
+    none = st.check("function_prototype", "0x10", {"return_type": "void", "parameters": []})
+    assert not none.errors and st.claim("function_prototype", none.data) == {"arity": 0, "variadic": False}
+    assert st.check("function_prototype", "0x10", {"return_type": "void"}).errors == ["`parameters` is required"]
+    leaf = st.check("call_graph", "0x10", {"callees": []})
+    assert not leaf.errors and leaf.data["callees"] == []
+
+
+def test_call_graph_claim_is_the_callee_set():
+    a = st.check("call_graph", "0x10", {"callees": ["0x30", "0x0020", 0x30], "names": {"0x20": "f"}})
+    b = st.check("call_graph", 16, {"callees": [32, 48], "indirect_calls": 2})
+    assert a.data["callees"] == ["0x20", "0x30"]
+    assert st.hypothesis_id("call_graph", a.data) == st.hypothesis_id("call_graph", b.data)
+    assert st.check("call_graph", "0x10", {"callees": ["sub_20"]}).errors
+
+
+def test_strings_properties_and_symbols():
+    ascii_ = st.check("strings", "0x2000", {"value": "hello", "encoding": "utf8"})
+    assert ascii_.data["encoding"] == "ascii"
+    assert st.check("strings", "0x2000", {"value": "h\u00e9", "encoding": "utf8"}).data["encoding"] == "utf8"
+    assert st.check("strings", "0x2000", {"value": "x", "encoding": "latin1"}).errors
+    assert st.check("binary_properties", "pie", {"value": "yes"}).errors
+    assert st.check("binary_properties", "relro", {"value": "most"}).errors
+    assert st.check("binary_properties", "entry", {"value": 4096}).data["value"] == "0x1000"
+    assert st.check("binary_properties", "compiler", {"value": " GCC 14 "}).data["value"] == "gcc 14"
+    assert st.check("binary_properties", "nx", {"value": False}).data == {"value": False}
+    # Importing a name is the claim; where from is evidence formats record differently.
+    a = st.check("imports", "puts", {"library": "libc.so.6", "address": "0x4018"})
+    b = st.check("imports", "puts", {"kind": "function", "address": "0x1050"})
+    assert st.hypothesis_id("imports", a.data) == st.hypothesis_id("imports", b.data)
+    assert st.check("exports", "main", {"kind": "function"}).errors == ["`address` is required"]
+
+
+def test_decompilations_are_renderings():
+    assert not st.compared("decompilation") and st.compared("strings") and st.compared("my_new_analysis")
+    a = st.check("decompilation", "0x10", {"source": "int f(void)\n{\n  return 1;\n}"})
+    same = st.check("decompilation", "0x10", {"source": "int f(void) {   return 1; }"})
+    other = st.check("decompilation", "0x10", {"source": "undefined8 FUN_00000010(void) { return 1; }"})
+    assert st.claim("decompilation", a.data) == {"source": "int f(void) { return 1; }"}
+    assert st.hypothesis_id("decompilation", a.data) == st.hypothesis_id("decompilation", same.data)
+    assert st.hypothesis_id("decompilation", a.data) != st.hypothesis_id("decompilation", other.data)
+
+
+def test_view_puts_functions_and_other_items_apart():
+    def item(data):
+        return {"binary_id": "b", "status": "RESOLVED",
+                "hypotheses": [{"id": "h", "data": data, "score": 0.9, "producers": ["t"]}]}
+    proto = st.check("function_prototype", "0x10", {"return_type": "int", "parameters": [
+        {"type": "int", "name": "a", "tool_extra": 1}]}).data
+    boards = {"function_prototype": {"0x10": item(proto)},
+              "strings": {"0x2010": item({"value": "b", "encoding": "ascii"}),
+                          "0x2004": item({"value": "a", "encoding": "ascii", "tool": "x"})},
+              "binary_properties": {"pie": item({"value": True})}}
+    view = st.function_view(boards, {"id": "b"})
+    claim = view["functions"][0]["findings"]["function_prototype"]["best"]["claim"]
+    assert claim["parameters"] == [{"name": "a", "type": "int", "class": "int"}] and claim["return_class"] == "int"
+    assert [i["key"] for i in view["items"]["strings"]] == ["0x2004", "0x2010"]
+    assert view["items"]["strings"][0]["best"]["claim"] == {"value": "a", "encoding": "ascii"}
+    assert view["items"]["binary_properties"][0]["best"]["claim"] == {"value": True}
 
 
 def test_unknown_category_is_free_form():
@@ -206,6 +324,30 @@ def test_warnings_are_recorded_on_the_hypothesis(clean_redis):
     _worker("fmt_w").post_result("0x600", {"known_function": "f", "known_address": "FUN_1"}, 1.0)
     hyp = _state(clean_redis, SIG, "0x600")["hypotheses"][0]
     assert hyp["schema_warnings"] and "known_address" in hyp["schema_warnings"][0]
+
+
+def test_renderings_are_alternatives_never_a_conflict(clean_redis):
+    _worker("dec_a", "decompilation").post_result("0x700", {"source": "int f() { return 1; }"}, 0.9)
+    _worker("dec_b", "decompilation").post_result("0x700", {"source": "int f(void) { return 0x1; }"}, 0.9)
+    end = time.time() + 3
+    while time.time() < end and len((_state(clean_redis, "decompilation", "0x700") or {}).get("hypotheses", [])) < 2:
+        time.sleep(0.05)
+    st_ = _state(clean_redis, "decompilation", "0x700")
+    assert len(st_["hypotheses"]) == 2 and st_["status"] == "RESOLVED"
+
+
+def test_symbol_and_property_keys_land_on_one_item(clean_redis):
+    assert _worker("imp_a", "imports").post_result("puts@GLIBC_2.2.5", {"library": "libc.so.6"}, 0.9)
+    assert _worker("imp_b", "imports").post_result("puts", {"address": "0x1050"}, 0.9)
+    st_ = _state(clean_redis, "imports", "puts")
+    assert st_ and clean_redis.keys("xbin:bb:imports:*") == ["xbin:bb:imports:puts"]
+    assert st_["hypotheses"][0]["producers"] == ["imp_a", "imp_b"]
+    resp = requests.get("http://localhost:8000/api/v1/blackboard/imports/puts@GLIBC_2.2.5")
+    assert resp.status_code == 200
+    assert _worker("prop", "binary_properties").post_result("PIE", {"value": True}, 0.9)
+    assert _state(clean_redis, "binary_properties", "pie")["hypotheses"][0]["data"] == {"value": True}
+    view = requests.get("http://localhost:8000/api/v1/functions").json()
+    assert [i["key"] for i in view["items"]["imports"]] == ["puts"]
 
 
 def test_standards_endpoint(clean_redis):

@@ -1,0 +1,4 @@
+name     = "lief_properties"
+category = "binary_properties"
+# Reports the binary's hardening and build properties: entry, NX, PIE, canary, fortify, RELRO, stripped, static, debug info, compiler.
+weight   = 0.95

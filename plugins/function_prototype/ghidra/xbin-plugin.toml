@@ -1,0 +1,7 @@
+name     = "ghidra_prototype"
+category = "function_prototype"
+# Recovers each function's prototype with Ghidra's decompiler (parameter IDs, storage, return type).
+weight   = 0.90
+
+[display.function_prototype]
+headline = ["{declaration}", "{return_type}"]

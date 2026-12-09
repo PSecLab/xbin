@@ -1,0 +1,7 @@
+name     = "lief_strings"
+category = "strings"
+# Finds the string literals in the binary's data sections (ASCII, UTF-8, UTF-16LE).
+weight   = 0.90
+
+[display.strings]
+headline = ["{value}"]

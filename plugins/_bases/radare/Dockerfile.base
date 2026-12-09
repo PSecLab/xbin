@@ -1,0 +1,20 @@
+# `xbin-radare:latest` -- radare2 + r2pipe + the xbin SDK's transport
+# dependencies + the family's shared helpers (radare_helpers.py).
+#
+# Named Dockerfile.base, not Dockerfile, so plugin discovery never mistakes this
+# bundle for a plugin. Built by ./build.sh; the radare2 plugins that build FROM
+# it add only their worker.
+FROM python:3.11-slim
+
+ARG R2_VERSION=5.9.0
+RUN apt-get update && apt-get install -y --no-install-recommends wget ca-certificates && \
+    wget -q https://github.com/radareorg/radare2/releases/download/${R2_VERSION}/radare2_${R2_VERSION}_amd64.deb && \
+    dpkg -i radare2_${R2_VERSION}_amd64.deb && rm radare2_${R2_VERSION}_amd64.deb && \
+    apt-get purge -y wget && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir r2pipe "grpcio>=1.62.0" "protobuf>=6.33.5" "redis==5.0.1" "requests==2.31.0"
+
+COPY radare_helpers.py /opt/xbin_radare/radare_helpers.py
+ENV PYTHONPATH=/opt/xbin_radare \
+    PYTHONUNBUFFERED=1
+RUN r2 -v | head -1

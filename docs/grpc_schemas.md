@@ -73,11 +73,11 @@ Used exclusively by **Ranker plugins** to dynamically override the consensus sco
 
 ## Analysis Category Data Standards (`result_data`)
 
-The known categories (`function_boundary`, `cfg_generation`, `signature_matching`,
-`symbol_matching`, `equation_recovery`) have a standard format that the orchestrator
-enforces on every `PostResult`. In all of them the `item_key` is the function's entry
-address, and `result_data` is a JSON object whose *claim* decides which results are the
-same hypothesis. See **[Result formats](result_formats.md)**. Categories not listed there
+The known categories have a standard format that the orchestrator enforces on every
+`PostResult` (the list: `GET /api/v1/standards`). Each says what its `item_key` names
+-- a function's entry address, an address, a symbol name or a property of the binary --
+and `result_data` is a JSON object whose *claim* decides which results are the same
+hypothesis. See **[Result formats](result_formats.md)**. Categories not listed there
 are free-form.
 
 ---

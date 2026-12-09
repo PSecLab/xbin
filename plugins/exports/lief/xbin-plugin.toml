@@ -1,0 +1,7 @@
+name     = "lief_exports"
+category = "exports"
+# Lists the functions and data objects the binary defines for others, with their addresses.
+weight   = 0.95
+
+[display.exports]
+headline = ["{kind} at {address}", "{address}"]

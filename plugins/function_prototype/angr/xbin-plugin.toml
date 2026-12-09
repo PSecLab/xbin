@@ -1,0 +1,7 @@
+name     = "angr_prototype"
+category = "function_prototype"
+# Recovers each function's prototype with angr's calling-convention analysis.
+weight   = 0.75
+
+[display.function_prototype]
+headline = ["{declaration}", "{return_type}"]

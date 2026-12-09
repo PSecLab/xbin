@@ -1,0 +1,4 @@
+name     = "radare_properties"
+category = "binary_properties"
+# Reports the binary's properties as radare2's `iIj` and `iej` give them.
+weight   = 0.85

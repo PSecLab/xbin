@@ -1,0 +1,7 @@
+name     = "angr_branches"
+category = "indirect_branch"
+# Reports the targets angr's indirect-jump resolvers (jump tables and others) found.
+weight   = 0.85
+
+[display.indirect_branch]
+headline = ["{kind} in {function}", "{kind}"]

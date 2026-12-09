@@ -1,0 +1,12 @@
+# `xbin-lief:latest` -- LIEF (ELF / PE / Mach-O parsing) and pyelftools (DWARF)
+# + the xbin SDK's transport dependencies + the family's shared helpers.
+#
+# Named Dockerfile.base, not Dockerfile, so plugin discovery never mistakes this
+# bundle for a plugin. Built by ./build.sh; the plugins that build FROM it add
+# only their worker.
+FROM python:3.11-slim
+RUN pip install --no-cache-dir "lief==0.17.*" "pyelftools==0.32" "grpcio>=1.62.0" "protobuf>=6.33.5" "redis==5.0.1" "requests==2.31.0"
+COPY lief_helpers.py /opt/xbin_lief/lief_helpers.py
+ENV PYTHONPATH=/opt/xbin_lief \
+    PYTHONUNBUFFERED=1
+RUN python -c "import lief, elftools; print('lief', lief.__version__)"

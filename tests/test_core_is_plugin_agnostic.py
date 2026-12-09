@@ -39,7 +39,7 @@ CORE_PATHS = ["src", "docs", "Makefile", "docker-compose.yml", "pyproject.toml",
 TOOL_PATTERN = re.compile(
     r"(?<![A-Za-z0-9])(bind_se|bind_arbiter|bind_helpers|bind:latest|morpheus|pysyndy|pysindy"
     r"|ghidriff|symbolic_regression|flirt|binja|binaryninja|ghidra|qemu|fastdyn|angr|radare"
-    r"|r2pipe|pysr|arducopter|betaflight|bindonly)(?![A-Za-z0-9])",
+    r"|r2pipe|pysr|arducopter|betaflight|bindonly|lief|capa|pyghidra|pyelftools)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 

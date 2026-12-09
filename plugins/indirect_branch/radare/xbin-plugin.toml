@@ -1,0 +1,7 @@
+name     = "radare_branches"
+category = "indirect_branch"
+# Reports the switch tables radare2's analysis recovered.
+weight   = 0.80
+
+[display.indirect_branch]
+headline = ["{kind} in {function}", "{kind}"]

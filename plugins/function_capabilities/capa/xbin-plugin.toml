@@ -1,0 +1,8 @@
+name     = "capa_capabilities"
+category = "function_capabilities"
+# Identifies what each function does (e.g. `encrypt data using RC4`, `create process`) with Mandiant capa's rules.
+weight   = 0.90
+
+[accepts]
+formats = ["elf", "pe"]
+arches = ["x86", "x86_64"]

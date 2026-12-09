@@ -99,7 +99,7 @@ registering twice.
 - Each upload is identified by the sha256 of its bytes (`xbin:binaries`, `xbin:current_binary`). The SDK sends the id of the binary its worker is handling with every result, and the item records it as `binary_id`; a result about a different binary supersedes the item. `GET /api/v1/functions` serves one binary's results as a per-function view in standard fields only ([Reading results](result_formats.md#reading-results)).
 - A hypothesis `id` is `sha256(sorted-json of its claim)[:12]` → backends making the same claim, whatever their evidence, share one hypothesis as its `producers`. In a category with no standard the whole `data` is the claim. Each producer contributes `confidence * weight`, where the weight is the backend's declared `weight` (see the manifest below; unknown backends fall back to `0.5`), kept per producer in `support`. **Agreement is evidence:** the score is `1 - prod(1 - s)` over `support`, so one producer keeps its own score and each further tool making the same claim raises it, never past 1. A producer whose payload differs (its own evidence for the same claim) is kept under `evidence`. A score a ranker has set (`ranked`) is not rescored by later agreement.
 - **Verifiers**: submit immutable stamps containing `target_id`, `verifier_name`, `verifier_version`, `verdict` (`PASS`/`FAIL`/`ABSTAIN`), optional `confidence`, `evidence`, and `timestamp`. Stamps are stored under `verifications` separately from `hypotheses` and never mutate hypothesis scores or ordering. Verification targets must be explicit immutable IDs (the `"TOP"` alias is rejected).
-- Status is `CONFLICTED` when the top two hypotheses make different claims and their score gap is `<= MARGIN_THRESHOLD` (0.05); otherwise `RESOLVED`.
+- Status is `CONFLICTED` when the top two hypotheses make different claims and their score gap is `<= MARGIN_THRESHOLD` (0.05); otherwise `RESOLVED`. In a category that is not compared (renderings, e.g. decompilations) it is always `RESOLVED`: each result is an alternative.
 - **Rankers**: are the only components allowed to override hypothesis scores or ordering, via `update_rank`.
 
 ## Planning and refinement
@@ -136,7 +136,10 @@ analyse (`[accepts]`) in their manifest.
    agrees corroborates the claim; one that disagrees makes a dispute visible.
    A tool without `on_refine` says so and is not asked again; nothing is asked
    twice; at most `XBIN_REFINE_ROUNDS` (2) rounds of at most
-   `XBIN_REFINE_MAX_ITEMS` (1000) items per tool.
+   `XBIN_REFINE_MAX_ITEMS` (1000) items per tool. Categories that are not
+   compared (renderings such as decompilations, see
+   [Result formats](result_formats.md)) are never refined: there is nothing
+   for another tool to confirm.
 6. **Complete.** `phase: complete` and a `PLAN_COMPLETE` event. A planned
    plugin that never registers or never acknowledges its dispatch
    (`XBIN_START_TIMEOUT`, 3600 s), or a worker that goes silent mid-run

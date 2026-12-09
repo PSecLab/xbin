@@ -27,6 +27,7 @@ from .models import (
     Finding,
     Function,
     FunctionView,
+    Item,
     Plan,
     PlanStep,
 )
@@ -48,10 +49,16 @@ def parse_function_view(data: Dict[str, Any]) -> FunctionView:
             for cat, f in (fn.get("findings") or {}).items()
         }
         functions.append(Function(address=fn["address"], findings=findings))
+    def item(cat, it):
+        f = it.get("finding") or it            # the REST shape, or a libxbin export (asdict)
+        return Item(category=cat, key=it["key"],
+                    finding=Finding(category=cat, status=f.get("status") or "", best=_answer(f["best"]),
+                                    alternatives=[_answer(a) for a in f.get("alternatives") or []]))
+    items = {cat: [item(cat, it) for it in found] for cat, found in (data.get("items") or {}).items()}
     b = data.get("binary")
     return FunctionView(binary=Binary.from_dict(b) if b else None,
                         functions=functions, view_version=data.get("view_version", 1),
-                        format_version=data.get("format_version", 1))
+                        format_version=data.get("format_version", 1), items=items)
 
 
 def parse_plan(data: Dict[str, Any]) -> Plan:

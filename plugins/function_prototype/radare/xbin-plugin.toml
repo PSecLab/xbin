@@ -1,0 +1,7 @@
+name     = "radare_prototype"
+category = "function_prototype"
+# Recovers each function's prototype from radare2's `aaa` analysis (argument and type analysis).
+weight   = 0.65
+
+[display.function_prototype]
+headline = ["{declaration}", "{return_type}"]

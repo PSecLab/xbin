@@ -1,0 +1,10 @@
+name     = "dwarf_prototype"
+category = "function_prototype"
+# Reads each function's declared prototype from the binary's DWARF debug information.
+weight   = 0.99
+
+[accepts]
+formats = ["elf"]
+
+[display.function_prototype]
+headline = ["{declaration}", "{return_type}"]

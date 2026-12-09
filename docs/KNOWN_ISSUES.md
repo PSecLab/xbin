@@ -121,6 +121,13 @@ done.
 Dispatch targets `category/name`; two running workers with the same backend
 name both receive it and both run. One instance per plugin is assumed.
 
+### Each plugin of a tool family analyses the binary again
+
+Plugins that share a tool's base image (`plugins/_bases/<tool>/`) each load and
+analyse the binary in their own container: one tool serving four categories
+analyses the binary four times per upload. That is the price of one category per
+plugin; a per-binary analysis cache in the family's base image would remove it.
+
 ### Prebuilt plugin images keep the SDK they were built with
 
 The orchestrator rebuilds ordinary plugin images on start, so they pick up the

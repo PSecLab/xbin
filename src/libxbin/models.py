@@ -346,17 +346,69 @@ class Function:
         return self.claim("cfg_generation")
 
     @property
+    def prototype(self) -> Optional[Dict[str, Any]]:
+        """``{return_type, return_class, parameters: [{name, type, class,
+        location}], variadic, ...}``, if any tool recovered one."""
+        return self.claim("function_prototype")
+
+    @property
+    def declaration(self) -> Optional[str]:
+        """The prototype as a C declaration, as given or rebuilt from its parts."""
+        p = self.prototype
+        if not p:
+            return None
+        if p.get("declaration"):
+            return p["declaration"]
+        params = [f"{q.get('type', '?')} {q.get('name', '')}".strip() for q in p.get("parameters") or []]
+        if p.get("variadic"):
+            params.append("...")
+        return f"{p.get('return_type', '?')} {self.name or 'fcn_' + self.address[2:]}({', '.join(params) or 'void'})"
+
+    @property
+    def callees(self) -> Optional[List[str]]:
+        """Entry addresses of the functions this one calls directly."""
+        cg = self.claim("call_graph")
+        return None if cg is None else cg.get("callees", [])
+
+    @property
+    def decompiled(self) -> Optional[str]:
+        """The best-scoring decompilation's source. Decompilations are not
+        compared; ``findings["decompilation"].alternatives`` has the others."""
+        return (self.claim("decompilation") or {}).get("source")
+
+    @property
+    def capabilities(self) -> List[str]:
+        return [c.get("name") for c in (self.claim("function_capabilities") or {}).get("capabilities") or []]
+
+    @property
     def disputed(self) -> List[str]:
         """Categories whose tools disagree about this function."""
         return [c for c, f in self.findings.items() if f.disputed]
 
 
 @dataclass
+class Item:
+    """One category's answer about an item that is not a function: an
+    address (a string, an indirect branch), a symbol (an import or export)
+    or a property of the binary. ``key`` is its canonical item key."""
+    category: str
+    key: str
+    finding: Finding
+
+    @property
+    def claim(self) -> Dict[str, Any]:
+        return self.finding.best.claim
+
+
+@dataclass
 class FunctionView:
+    """A binary in the known categories: ``functions`` joins the per-function
+    ones by address; ``items`` holds the rest, by category."""
     binary: Optional[Binary]
     functions: List[Function]
     view_version: int = 1
     format_version: int = 1
+    items: Dict[str, List[Item]] = field(default_factory=dict)
 
     def __getitem__(self, address: str) -> Function:
         return self._index()[address]
@@ -366,3 +418,30 @@ class FunctionView:
 
     def _index(self) -> Dict[str, Function]:
         return {f.address: f for f in self.functions}
+
+    def item(self, category: str, key: str) -> Optional[Item]:
+        return next((i for i in self.items.get(category) or [] if i.key == key), None)
+
+    @property
+    def properties(self) -> Dict[str, Any]:
+        """The binary's properties: ``{"pie": True, "relro": "full", ...}``."""
+        return {i.key: i.claim.get("value") for i in self.items.get("binary_properties") or []}
+
+    @property
+    def imports(self) -> List[str]:
+        return [i.key for i in self.items.get("imports") or []]
+
+    @property
+    def exports(self) -> Dict[str, str]:
+        """Exported name -> address."""
+        return {i.key: i.claim.get("address") for i in self.items.get("exports") or []}
+
+    @property
+    def strings(self) -> Dict[str, str]:
+        """Address -> string."""
+        return {i.key: i.claim.get("value") for i in self.items.get("strings") or []}
+
+    @property
+    def indirect_branches(self) -> Dict[str, List[str]]:
+        """Branch address -> its targets."""
+        return {i.key: i.claim.get("targets") or [] for i in self.items.get("indirect_branch") or []}

@@ -25,6 +25,7 @@ from .models import (
     Finding,
     Function,
     FunctionView,
+    Item,
     Plan,
     PlanStep,
 )
@@ -69,4 +70,5 @@ __all__ = [
     "Finding",
     "Function",
     "FunctionView",
+    "Item",
 ]

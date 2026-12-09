@@ -1,0 +1,7 @@
+name     = "radare_exports"
+category = "exports"
+# Lists the functions and data objects the binary defines for others, as radare2 reports them (`iEj`).
+weight   = 0.90
+
+[display.exports]
+headline = ["{kind} at {address}", "{address}"]

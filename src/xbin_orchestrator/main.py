@@ -161,12 +161,14 @@ def _corroborated(support):
         doubt *= 1.0 - max(0.0, min(1.0, float(s or 0)))
     return round(1.0 - doubt, 3)
 
-def _consensus_status(hypotheses):
+def _consensus_status(hypotheses, category=None):
     """CONFLICTED when the top two hypotheses make different claims and their
     score gap is within MARGIN_THRESHOLD; otherwise RESOLVED. A hypothesis id is
     the hash of its claim (standards.claim), so distinct ids mean distinct
-    claims. Expects score-descending order."""
-    if len(hypotheses) > 1:
+    claims. Expects score-descending order. Results of a category that is not
+    compared (renderings: standards.compared) are alternatives, never a
+    conflict."""
+    if len(hypotheses) > 1 and standards.compared(category):
         top, runner_up = hypotheses[0], hypotheses[1]
         if top["id"] != runner_up["id"] and (top["score"] - runner_up["score"]) <= MARGIN_THRESHOLD:
             return "CONFLICTED"
@@ -280,7 +282,9 @@ def _advance(binary_id):
         if planner.settled(plan):
             assignments = {}
             if plan["round"] < REFINE_ROUNDS:
-                work = planner.needs_work(plan, _boards(binary_id, plan["categories"]))
+                # Renderings (not compared) have nothing for another tool to confirm.
+                work = planner.needs_work(plan, _boards(binary_id, [c for c in plan["categories"]
+                                                                    if standards.compared(c)]))
                 assignments = {k: v for k, v in planner.assign(plan, work, REFINE_MAX_ITEMS).items() if k in alive}
             if assignments:
                 plan["round"] += 1
@@ -410,11 +414,9 @@ def _plan_watchdog():
             print(f"[plan watchdog] {e}")
 
 def _canonical_item_key(category, item_key):
-    """The blackboard key for ``item_key``: canonical address form in a
-    category with a standard format, unchanged otherwise."""
-    if category in standards.CATEGORIES:
-        return standards.canonical_address(item_key) or item_key
-    return item_key
+    """The blackboard key for ``item_key``: its canonical form in a category
+    with a standard format (standards.canonical_key), unchanged otherwise."""
+    return standards.canonical_key(category, item_key) or item_key
 
 def _result_preview(data, limit=60):
     """Short, schema-agnostic rendering of a result payload for the system log."""
@@ -1273,13 +1275,7 @@ def dashboard():
                     </div>
                     <div style="margin-top:1rem; padding-top:1rem; border-top:1px solid var(--border);">
                         <div style="font-size:0.62rem; color:var(--muted); margin-bottom:0.4rem;">Nothing ticked: every analysis that applies to this binary.</div>
-                        <div style="display:grid; grid-template-columns: 1fr 1fr; gap:0.4rem;">
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="signature_matching"> Signature Matching</label>
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="equation_recovery"> Equation Recovery</label>
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="cfg_generation"> CFG Generation</label>
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="function_boundary"> Boundaries</label>
-                            <label style="font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;"><input type="checkbox" class="goal" value="symbol_matching"> Symbols</label>
-                        </div>
+                        <div id="goal-list" style="display:grid; grid-template-columns: 1fr 1fr; gap:0.4rem;"></div>
                     </div>
                     <button class="btn btn-primary" style="width:100%; margin-top:1rem; background:var(--success)" onclick="upload()">🚀 Start Analysis</button>
                     <div id="plan-status" style="margin-top:0.8rem; font-size:0.68rem;"></div>
@@ -1660,7 +1656,26 @@ def dashboard():
                     }
                 }
             }
-            setInterval(refresh, 2000); refresh(); loadReferences('');
+            // One checkbox per analysis with a standard format (the server's list, so
+            // a new standard shows up here without touching the page).
+            async function loadGoals() {
+                try {
+                    const body = await (await fetch('/api/v1/standards')).json();
+                    const list = document.getElementById('goal-list');
+                    list.innerHTML = '';
+                    for (const [name, spec] of Object.entries(body.categories).sort()) {
+                        const label = document.createElement('label');
+                        label.style.cssText = 'font-size:0.75rem; display:flex; align-items:center; gap:0.3rem;';
+                        label.title = spec.question;
+                        const box = document.createElement('input');
+                        box.type = 'checkbox'; box.className = 'goal'; box.value = name;
+                        label.appendChild(box);
+                        label.appendChild(document.createTextNode(' ' + name.replace(/_/g, ' ')));
+                        list.appendChild(label);
+                    }
+                } catch (e) { console.error('standards', e); }
+            }
+            setInterval(refresh, 2000); refresh(); loadReferences(''); loadGoals();
         </script>
     </body>
     </html>
@@ -1822,7 +1837,7 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
 
             # Re-sort hypotheses by score (rankers / initial scores set the ordering)
             state["hypotheses"] = sorted(state["hypotheses"], key=lambda x: x["score"], reverse=True)
-            status = _consensus_status(state["hypotheses"])
+            status = _consensus_status(state["hypotheses"], cat)
             state["status"] = status
             r.set(bb_key, json.dumps(state))
 
@@ -1928,7 +1943,7 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
             target_hyp["score"] = round(request.new_score, 3)
             target_hyp["ranked"] = request.backend_name   # corroboration no longer rescores it
             state["hypotheses"] = sorted(state["hypotheses"], key=lambda x: x["score"], reverse=True)
-            status = _consensus_status(state["hypotheses"])
+            status = _consensus_status(state["hypotheses"], cat)
             state["status"] = status
             r.set(bb_key, json.dumps(state))
 

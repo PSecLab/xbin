@@ -20,9 +20,20 @@ plugins/
 ```
 
 `<category>` is the *question the tool answers*, not the tool's family — tools in
-the same category compete on the blackboard. Existing categories:
-`signature_matching`, `equation_recovery`, `cfg_generation`, `function_boundary`,
-`symbol_matching`. Add a new one by using it; nothing in the core enumerates them.
+the same category compete on the blackboard. The categories with a standard result
+format are listed in [`docs/result_formats.md`](../docs/result_formats.md) (per function:
+`function_boundary`, `cfg_generation`, `call_graph`, `function_prototype`,
+`decompilation`, `signature_matching`, `symbol_matching`, `function_capabilities`,
+`equation_recovery`; per address: `indirect_branch`, `strings`; per symbol: `imports`,
+`exports`; per binary: `binary_properties`). Add a new one by using it; nothing in the
+core enumerates plugins.
+
+**Several tools, one base.** A tool that serves several categories (Ghidra, angr,
+radare2, LIEF) gets a base-image bundle in `plugins/_bases/<tool>/` -- the tool, the
+SDK's transport dependencies and a shared `<tool>_helpers.py` (address translation, one
+place to open and analyse a binary) -- and one thin plugin per category built `FROM` it.
+Import tool modules and helpers inside your handlers, not at module top: the metadata
+tests import every worker without the tool installed.
 
 **Keep a plugin flat.** The layout above is the whole of it — a worker, a
 Dockerfile, a manifest, a README, and for a prebuilt plugin its `build.sh` and
@@ -98,7 +109,7 @@ Read by [`src/xbin_orchestrator/plugin_manifest.py`](../src/xbin_orchestrator/pl
 
 ## The Triad
 
-- **Analyzer/Producer** — `on_new_binary(binary_path, requested_goals)` → `xbin.post_result(item_key, data, confidence)`. The orchestrator calls it (a `RUN` event) when your inputs are ready; raise to report failure, don't swallow it. Implement `on_refine(binary_path, items)` if you can re-examine single items (e.g. "is there a function at this address?"): after the first pass you are asked about other tools' uncorroborated claims and about disputes, and agreement raises the claim's score. In a known category, follow its [standard result format](../docs/result_formats.md): key by the function's link-time address, put the claim in the standard field, extras alongside. A result that breaks it is rejected (`post_result` returns `False` and prints why); `xbin.check_result(...)` runs the same check in a plugin's own tests.
+- **Analyzer/Producer** — `on_new_binary(binary_path, requested_goals)` → `xbin.post_result(item_key, data, confidence)`. The orchestrator calls it (a `RUN` event) when your inputs are ready; raise to report failure, don't swallow it. Implement `on_refine(binary_path, items)` if you can re-examine single items (e.g. "is there a function at this address?"): after the first pass you are asked about other tools' uncorroborated claims and about disputes, and agreement raises the claim's score. In a known category, follow its [standard result format](../docs/result_formats.md): key by what the category's items are (a function's link-time entry address, an address, a symbol name or a property name), put the claim in the standard field, extras alongside. A result that breaks it is rejected (`post_result` returns `False` and prints why); `xbin.check_result(...)` runs the same check in a plugin's own tests.
 - **Verifier** (`is_validator=True`) — `on_update(...)` → `xbin.submit_verification(target_id, verdict, ...)`. Attaches an immutable `PASS`/`FAIL`/`ABSTAIN` stamp; **never** changes scores. The target must be an explicit hypothesis id (the `"TOP"` alias is rejected).
 - **Ranker** (`is_ranker=True`) — `on_update(...)` → `xbin.update_rank(item_key, target_id, new_score)`. The only role allowed to set scores or ordering.
 

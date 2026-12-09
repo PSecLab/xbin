@@ -1,0 +1,4 @@
+name     = "ghidra_decompiler"
+category = "decompilation"
+# Decompiles every function to C with Ghidra's decompiler.
+weight   = 0.90

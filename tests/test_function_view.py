@@ -127,6 +127,15 @@ def test_client_functions_and_report(clean_redis):
     _worker("sig_a", "signature_matching", bid).post_result(0x1000, {"known_function": "memcpy",
                                                                        "tool_secret": 1}, 1.0)
     _worker("eq_a", "equation_recovery", bid).post_result(0x2000, {"recovered_expression": "x + 1"}, 0.9)
+    _worker("proto_a", "function_prototype", bid).post_result(0x1000, {
+        "return_type": "void *", "parameters": [{"name": "d", "type": "void *"}, {"type": "const void *"},
+                                                {"type": "size_t"}]}, 0.9)
+    _worker("calls_a", "call_graph", bid).post_result(0x2000, {"callees": ["0x1000"]}, 0.9)
+    _worker("imp_a", "imports", bid).post_result("memcpy@GLIBC_2.14", {"library": "libc.so.6"}, 0.9)
+    _worker("imp_b", "imports", bid).post_result("memcpy", {}, 0.9)
+    _worker("prop_a", "binary_properties", bid).post_result("pie", {"value": True}, 0.9)
+    _worker("str_a", "strings", bid).post_result(0x3000, {"value": "hello", "encoding": "ascii"}, 0.9)
+    time.sleep(0.3)
 
     view = libxbin.XbinClient().functions()
     assert view.binary.id == bid and view.binary.filename == "demo.bin"
@@ -135,17 +144,25 @@ def test_client_functions_and_report(clean_redis):
     assert (fn.end, fn.size, fn.name) == ("0x1020", 0x20, "memcpy")
     assert fn.findings["function_boundary"].best.producers == ["bound_a", "bound_b"]
     assert view["0x2000"].expression == "x + 1"
+    assert [p["class"] for p in fn.prototype["parameters"]] == ["pointer", "pointer", "int"]
+    assert fn.declaration == "void * memcpy(void * d, const void *, size_t)"
+    assert view["0x2000"].callees == ["0x1000"] and fn.callees is None
+    assert view.imports == ["memcpy"] and view.properties == {"pie": True}
+    assert view.strings == {"0x3000": "hello"}
+    assert view.item("imports", "memcpy").finding.best.producers == ["imp_a", "imp_b"]
 
     s = report.summarize(view)
     assert s["functions"] == 2 and s["corroborated"]["function_boundary"] == 1 and s["named"] == 1
     text = report.render(view)
     assert "demo.bin" in text and "memcpy" in text and "B2" in text
+    assert "properties  pie=yes" in text and "imports 1 (1 by >1 tool)" in text and "(3 args) -> void *" in text
     # The export round-trips, and carries no tool-specific field.
     exported = json.dumps(__import__("dataclasses").asdict(view))
     assert "tool_secret" not in exported               # extras never leave the producer
     assert "sub_1000" in exported                      # name_hint is a standard field
     again = libxbin.client.parse_function_view(json.loads(exported))
     assert again["0x1000"].name == "memcpy"
+    assert again.imports == ["memcpy"] and again.properties == {"pie": True}
 
     assert requests.get(f"{REST}/api/v1/functions", params={"binary_id": "nope"}).status_code == 404
 

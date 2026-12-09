@@ -103,8 +103,20 @@ for fn in view.functions:
 ```
 
 `Function` has shortcuts for the known questions (`end`, `size`, `name`, `names`,
-`cfg`, `expression`, `disputed`); `fn.claim(category)` works for any. The
-`xbin-report` command is a complete example built only on this.
+`cfg`, `expression`, `model`, `prototype`, `declaration`, `callees`, `decompiled`,
+`capabilities`, `disputed`); `fn.claim(category)` works for any. Analyses that are not
+about one function are under `view.items` (category -> `Item`s), with shortcuts:
+
+```python
+view.properties          # {"pie": True, "nx": True, "relro": "partial", "compiler": "gcc: ...", ...}
+view.imports             # ["free", "malloc", "puts", ...]
+view.exports             # {"main": "0x13a2", ...}
+view.strings             # {"0x2017": "subtract", ...}
+view.indirect_branches   # {"0x1343": ["0x1345", "0x134d", ...]}
+view.item("imports", "puts").finding.best.producers
+```
+
+The `xbin-report` command is a complete example built only on this.
 
 ## 📚 API Reference Summary
 

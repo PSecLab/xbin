@@ -1,0 +1,19 @@
+# `xbin-angr:latest` -- angr + the xbin SDK's transport dependencies + the
+# family's shared helpers (angr_helpers.py).
+#
+# Named Dockerfile.base, not Dockerfile, so plugin discovery never mistakes this
+# bundle for a plugin. Built by ./build.sh; the angr plugins that build FROM it
+# add only their worker.
+FROM python:3.11-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential libffi-dev && \
+    rm -rf /var/lib/apt/lists/*
+# constraints.txt pins angr's whole dependency tree to a known-good set: angr
+# 9.2 breaks with newer releases of its dependencies (bitstring, pycparser).
+COPY constraints.txt /tmp/constraints.txt
+RUN pip install --no-cache-dir -c /tmp/constraints.txt angr grpcio protobuf redis requests
+
+COPY angr_helpers.py /opt/xbin_angr/angr_helpers.py
+ENV PYTHONPATH=/opt/xbin_angr \
+    PYTHONUNBUFFERED=1
+RUN python -c "import angr; print('angr', angr.__version__)"

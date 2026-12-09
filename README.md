@@ -200,9 +200,13 @@ message PostResultRequest {
 ```
 
 ### Data Standards
-To enable competition and consensus, tools in the same category should follow a shared JSON schema for `result_data`. 
-- **`cfg_generation`**: Should return a graph with `nodes` and `edges` lists.
-- **`symbol_matching`**: Should return a string or object representing the symbol name.
+Tools in one category compete only if they say the same thing the same way. xbin defines
+and enforces the result format of 14 common analyses -- per function: boundaries, CFGs,
+call graphs, prototypes, decompilation, signature and symbol names, capabilities and
+recovered models; per address: indirect-branch targets and strings; per symbol: imports
+and exports; per binary: hardening and build properties. See
+[Result formats](docs/result_formats.md), which also lists the common analyses that have
+no standard yet. Any other category is free-form.
 
 > [!IMPORTANT]
 > **Schema & Binding Synchronization**:

@@ -1,0 +1,7 @@
+name     = "radare_strings"
+category = "strings"
+# Reports the strings radare2 finds in the binary's data sections (`izj`).
+weight   = 0.85
+
+[display.strings]
+headline = ["{value}"]

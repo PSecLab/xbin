@@ -1,0 +1,31 @@
+# `xbin-ghidra:latest` -- Ghidra (headless, driven from Python through PyGhidra)
+# plus the xbin SDK's transport dependencies and the family's shared helpers.
+#
+# Named Dockerfile.base, not Dockerfile, so plugin discovery (which keys on a
+# file named exactly `Dockerfile`) never mistakes this bundle for a plugin.
+# Built by ./build.sh; the Ghidra plugins build FROM it and add only their worker.
+FROM eclipse-temurin:25-jdk AS jdk
+
+FROM python:3.11-slim
+COPY --from=jdk /opt/java/openjdk /opt/java/openjdk
+ENV JAVA_HOME=/opt/java/openjdk \
+    PATH=/opt/java/openjdk/bin:$PATH
+
+ARG GHIDRA_URL=https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_12.2_build/ghidra_12.2_PUBLIC_20261016.zip
+RUN apt-get update && apt-get install -y --no-install-recommends wget unzip && \
+    wget -q "$GHIDRA_URL" -O /tmp/ghidra.zip && \
+    unzip -q /tmp/ghidra.zip -d /opt && rm /tmp/ghidra.zip && \
+    mv /opt/ghidra_* /opt/ghidra && \
+    apt-get purge -y wget unzip && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
+ENV GHIDRA_INSTALL_DIR=/opt/ghidra
+
+# PyGhidra ships inside the Ghidra release; pin to that copy so it matches.
+RUN pip install --no-cache-dir /opt/ghidra/Ghidra/Features/PyGhidra/pypkg/dist/pyghidra-*.whl \
+        pyelftools "grpcio>=1.62.0" "protobuf>=6.33.5" "redis==5.0.1" "requests==2.31.0"
+
+COPY ghidra_helpers.py /opt/xbin_ghidra/ghidra_helpers.py
+ENV PYTHONPATH=/opt/xbin_ghidra \
+    PYTHONUNBUFFERED=1
+
+# Start the JVM once at build time: catches a broken install here, not in a worker.
+RUN python -c "import pyghidra; pyghidra.start(); print('ghidra ok')"

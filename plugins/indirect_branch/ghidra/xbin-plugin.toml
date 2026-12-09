@@ -1,0 +1,7 @@
+name     = "ghidra_branches"
+category = "indirect_branch"
+# Reports the targets Ghidra resolved for indirect jumps and calls (switch tables included).
+weight   = 0.90
+
+[display.indirect_branch]
+headline = ["{kind} in {function}", "{kind}"]

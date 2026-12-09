@@ -1,0 +1,4 @@
+name     = "ghidra_callgraph"
+category = "call_graph"
+# Lists each function's direct callees from Ghidra's analysed instruction flows.
+weight   = 0.90

@@ -1,0 +1,4 @@
+name     = "radare_callgraph"
+category = "call_graph"
+# Lists each function's direct callees from radare2's cross-references (`axffj`).
+weight   = 0.80

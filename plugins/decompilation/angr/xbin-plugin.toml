@@ -1,0 +1,4 @@
+name     = "angr_decompiler"
+category = "decompilation"
+# Decompiles every function to C with angr's decompiler.
+weight   = 0.75

@@ -1,0 +1,7 @@
+name     = "radare_imports"
+category = "imports"
+# Lists the binary's imported symbols as radare2 reports them (`iij`).
+weight   = 0.90
+
+[display.imports]
+headline = ["from {library}", "{kind}"]
