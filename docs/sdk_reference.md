@@ -275,10 +275,15 @@ weight   = 0.95                  # multiplier on raw confidence when scoring (0.
 shm_size = "1g"                  # only if the worker boots an emulator or similar
 tiers    = ["smoke", "full"]     # e2e tiers this plugin belongs to
 e2e_timeout = 1800               # this plugin's contribution to the tier's timeout
+env_passthrough = ["MYTOOL_MODE"]    # orchestrator variables forwarded when set
 
 [[mounts]]                       # persistent cache, survives container restarts
 cache  = "job_outputs"           # plain dir name; becomes <CACHE_DIR>/job_outputs
 target = "/opt/mytool/job_outputs"   # absolute path inside the container
+
+[[host_mounts]]                  # an existing install the operator points at
+env       = "MYTOOL_HOME"        # set on the orchestrator; mounted at that same path
+read_only = true                 # default
 
 [llm]                            # uses the fleet's shared LLM (see "Using an LLM")
 
@@ -296,6 +301,8 @@ details  = [{ field = "name", label = "Identity" }, "notes"]
 | `tiers` | none | Tier membership for `tests/e2e_driver.py`. A tier's fleet, required categories and timeout are all derived from these. |
 | `e2e_timeout` | `1800` | A tier's timeout is the max over its member plugins. |
 | `[[mounts]]` | none | `cache` must be a plain directory name and `target` an absolute path, or the entry is rejected. |
+| `[[host_mounts]]` | none | For tools installed on the host whose installs record absolute paths. When the operator sets `env` to an existing absolute directory, it is mounted at the same path in the container and the variable is forwarded; unset, nothing is mounted and the orchestrator logs which variables are missing. The manifest never names a host path. |
+| `env_passthrough` | none | Orchestrator variables forwarded to the container when set (tool knobs). Top-level key: put it before any `[table]`. |
 | `[display.<category>]` | JSON preview | How results in `<category>` read. See below. |
 | `[llm]` / `llm = true` | none | Uses the fleet's shared LLM: brought up before the plugin starts; `env` maps it onto the tool's own variable names; `required = false` only wires it in. See [Using an LLM](#-using-an-llm). |
 

@@ -268,6 +268,11 @@ class Function:
         return (self.claim("equation_recovery") or {}).get("recovered_expression")
 
     @property
+    def model(self) -> Optional[Dict[str, Any]]:
+        """The recovered mathematical model (``{kind, inputs, outputs, ...}``), if any."""
+        return (self.claim("equation_recovery") or {}).get("model")
+
+    @property
     def cfg(self) -> Optional[Dict[str, Any]]:
         return self.claim("cfg_generation")
 

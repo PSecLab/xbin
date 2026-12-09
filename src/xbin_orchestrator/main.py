@@ -35,13 +35,15 @@ except (ImportError, ValueError):
 
 try:
     from plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, collect_display_specs,
-                                 manifest_llm, manifest_mounts, manifest_shm_size, read_manifest)
+                                 manifest_llm, manifest_mounts, manifest_shm_size, read_manifest,
+                                 manifest_host_mounts, manifest_env_passthrough)
     import display
     import llm
     import standards
 except ImportError:
     from .plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, collect_display_specs,
-                                  manifest_llm, manifest_mounts, manifest_shm_size, read_manifest)
+                                  manifest_llm, manifest_mounts, manifest_shm_size, read_manifest,
+                                  manifest_host_mounts, manifest_env_passthrough)
     from . import display
     from . import llm
     from . import standards
@@ -689,6 +691,16 @@ def bg_start_plugin(name: str, category: str):
         for host_path, container_path in manifest_mounts(manifest, CACHE_DIR):
             _make_world_writable(host_path)
             run_cmd += ["-v", f"{os.path.abspath(host_path)}:{container_path}"]
+        # Operator-provided host trees ([[host_mounts]]): mounted at their own
+        # path, and the naming variable forwarded, only when the operator set it.
+        host_mounts, missing = manifest_host_mounts(manifest)
+        for var, path, read_only in host_mounts:
+            run_cmd += ["-v", f"{path}:{path}{':ro' if read_only else ''}", "-e", f"{var}={path}"]
+        if missing:
+            sys_log(f"{category}/{name}: host mounts not configured (set {', '.join(missing)} on the orchestrator)")
+        for _var in manifest_env_passthrough(manifest):
+            if os.environ.get(_var) is not None:
+                run_cmd += ["-e", f"{_var}={os.environ[_var]}"]
         run_cmd += ["-e", "XBIN_ORCHESTRATOR=localhost:50051", "-e", "REDIS_HOST=localhost",
                     "-e", "PYTHONUNBUFFERED=1"]
         # Every worker can reach the shared LLM gateway; a plugin that declares

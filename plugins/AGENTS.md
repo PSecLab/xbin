@@ -67,6 +67,9 @@ e2e_timeout = 1800       # this plugin's contribution to the tier's timeout
 cache  = "job_outputs"   # a plain name; becomes <CACHE_DIR>/job_outputs
 target = "/opt/mytool/job_outputs"
 
+[[host_mounts]]          # a host install: mounted at its own path when the operator sets the var
+env = "MYTOOL_HOME"      # never write the host path itself into the manifest
+
 [llm]                          # you use the fleet's shared LLM -- never ship an endpoint
 
 [display.signature_matching]   # how your results read; one table per category you post to

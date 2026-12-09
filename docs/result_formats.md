@@ -131,17 +131,47 @@ The fields are the same as `signature_matching`. **Claim:** `known_function`.
 
 | Field | Type | |
 |---|---|---|
-| `recovered_expression` | string | The recovered expression. A number is accepted and turned into a string. **Claim.** |
-| `expression_format` | string | Its notation: `smt2`, `sympy`, `python`, `c` or `text`. |
-| `explanation` | string | Markdown. The claim when there is no expression. |
+| `model` | model | The mathematical model, as data. **Claim when given.** See below. |
+| `program` | object | An executable form of the model: `{language, source, entry}`, e.g. a standalone Julia program. Evidence. |
+| `validation` | object | How the model was checked: status, per-split counts, error bounds. Evidence. |
+| `recovered_expression` | string | The recovered expression, or a readable rendering of `model`. A number is accepted and turned into a string. **Claim when there is no model.** |
+| `expression_format` | string | Its notation: `smt2`, `sympy`, `python`, `c`, `julia` or `text`. |
+| `explanation` | string | Markdown. The claim when there is neither a model nor an expression. |
 
-Give `recovered_expression`, `explanation` or both.
+Give at least one of `model`, `recovered_expression` and `explanation`.
 
-**Claim:** the expression, or the explanation when there is no expression.
+**Claim:** the model, else the expression, else the explanation. A tool that
+recovers a full model should post it, with `recovered_expression` as its
+rendering: then two tools that recover the same model agree however they
+print it, and the readable form still reaches every reader.
+
+A **model** is `{kind, inputs, outputs, ...}`:
+
+* `kind` names its shape, e.g. `piecewise` (guarded pieces, each with its own
+  expression), `guarded_function` (paths with guards, results and memory
+  writes) or `state_transition` (a step function over registers and memory).
+* `inputs` and `outputs` are non-empty lists of signals `{name, type,
+  location?}`; `type` is one of `float32`, `float64`, `int8`..`int64`,
+  `uint8`..`uint64` and `bool`; `location` says where the signal lives in the
+  binary's ABI (e.g. `register:d0+4`).
+* Every other key is kind-specific and compared as a whole. Keep it portable:
+  host paths in a model are flagged with a warning.
 
 ```json
 {"recovered_expression": "x * 9 / 5 + 32", "expression_format": "python",
  "explanation": "Celsius to Fahrenheit."}
+```
+
+```json
+{"model": {"kind": "piecewise",
+           "inputs": [{"name": "x0", "type": "float32", "location": "register:s0"},
+                      {"name": "x1", "type": "float32", "location": "register:s1"}],
+           "outputs": [{"name": "y0", "type": "float32", "location": "register:s0"}],
+           "pieces": [{"guard": {"input_bounds": [[-16.4, 16.2], [-8.9, 8.8]]},
+                       "expression": "x0 - x1"}]},
+ "recovered_expression": "y0 = x0 - x1", "expression_format": "sympy",
+ "program": {"language": "julia", "entry": "evaluate", "source": "..."},
+ "validation": {"status": "validated", "final": {"passed": 132, "failed": 0}}}
 ```
 
 ## Which binary a result is about

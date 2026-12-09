@@ -164,3 +164,28 @@ def test_declared_llm_is_well_formed(plugin_dir, manifest, worker_file):
         env = declared.get("env") or {}
         assert len(manifest_llm(manifest)["env"]) == len(env), (
             f"[llm].env keys must be among {LLM_ENV_KEYS} and values valid variable names")
+
+
+@pytest.mark.parametrize("plugin_dir,manifest,worker_file", DISCOVERED, ids=IDS)
+def test_declared_host_mounts_are_well_formed(plugin_dir, manifest, worker_file):
+    """Each [[host_mounts]] names an orchestrator variable (never a host path) and
+    is mounted only when the operator set it to an existing absolute directory."""
+    from plugin_manifest import manifest_env_passthrough, manifest_host_mounts
+    declared = manifest.get("host_mounts", []) or []
+    for entry in declared:
+        assert set(entry) <= {"env", "read_only"}, f"[[host_mounts]] has unknown keys {sorted(entry)}"
+    mounts, missing = manifest_host_mounts(manifest, environ={})
+    assert not mounts and len(missing) == len(declared), "a host mount needs a valid `env` variable name"
+    passthrough = manifest.get("env_passthrough", []) or []
+    assert len(manifest_env_passthrough(manifest)) == len(passthrough), "env_passthrough must list variable names"
+
+
+def test_host_mounts_follow_the_operator(tmp_path):
+    from plugin_manifest import manifest_host_mounts
+    manifest = {"host_mounts": [{"env": "TOOL_HOME"}, {"env": "TOOL_DATA", "read_only": False},
+                                {"env": "not a var"}]}
+    mounts, missing = manifest_host_mounts(manifest, environ={"TOOL_DATA": str(tmp_path)})
+    assert mounts == [("TOOL_DATA", str(tmp_path), False)] and missing == ["TOOL_HOME"]
+    mounts, missing = manifest_host_mounts(manifest, environ={"TOOL_HOME": "relative/dir",
+                                                              "TOOL_DATA": str(tmp_path / "absent")})
+    assert not mounts and missing == ["TOOL_HOME", "TOOL_DATA"]

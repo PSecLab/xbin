@@ -68,6 +68,41 @@ def test_equation_needs_an_expression_or_explanation():
     assert st.check("equation_recovery", "0x10", {"recovered_expression": 3}).data["recovered_expression"] == "3"
 
 
+MODEL = {"kind": "piecewise", "inputs": [{"name": "x0", "type": "float32"}, {"name": "x1", "type": "float32"}],
+         "outputs": [{"name": "y0", "type": "float32"}],
+         "pieces": [{"guard": {"input_bounds": [[-1, 1], [-1, 1]]}, "expression": "x1 * x0"}]}
+
+
+def test_equation_model_is_the_claim():
+    data = {"model": MODEL, "recovered_expression": "y0 = x1 * x0",
+            "program": {"language": "julia", "source": "f(x0, x1) = x1 * x0", "entry": "f"},
+            "validation": {"status": "validated"}}
+    c = st.check("equation_recovery", "0x10", data)
+    assert not c.errors and not c.warnings
+    assert st.claim("equation_recovery", c.data) == {"model": MODEL}
+    # Evidence (program, validation, rendering) never splits agreeing producers.
+    other = dict(data, program={"language": "julia", "source": "other"}, recovered_expression="x0*x1")
+    assert st.hypothesis_id("equation_recovery", other, "0x10") == st.hypothesis_id("equation_recovery", data, "0x10")
+    assert st.hypothesis_id("equation_recovery", {"model": dict(MODEL, kind="other")}, "0x10") != \
+        st.hypothesis_id("equation_recovery", data, "0x10")
+
+
+@pytest.mark.parametrize("model", [
+    "x + 1", {"inputs": MODEL["inputs"], "outputs": MODEL["outputs"]},
+    dict(MODEL, inputs=[]), dict(MODEL, outputs=[{"name": "y0", "type": "real"}]),
+    dict(MODEL, inputs=[{"type": "float32"}]),
+])
+def test_malformed_models_are_rejected(model):
+    assert st.check("equation_recovery", "0x10", {"model": model}).errors
+
+
+def test_model_host_paths_and_bad_programs_are_flagged():
+    c = st.check("equation_recovery", "0x10", {"model": dict(MODEL, library="/opt/tool/lib")})
+    assert not c.errors and "host paths" in c.warnings[0]
+    c = st.check("equation_recovery", "0x10", {"model": MODEL, "program": {"source": "x"}})
+    assert not c.errors and "`program`" in c.warnings[0]      # bad evidence is kept, flagged
+
+
 def test_cfg_requires_the_entry_block_and_block_addresses():
     assert st.check("cfg_generation", "0x10", {"nodes": [{"id": "0x20"}], "edges": []}).errors
     assert st.check("cfg_generation", "0x10", {"nodes": [{"id": "b1"}], "edges": []}).errors

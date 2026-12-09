@@ -33,7 +33,9 @@ import json
 FORMAT_VERSION = 1
 
 EDGE_TYPES = ("jump", "fallthrough", "call", "return", "other")
-EXPRESSION_FORMATS = ("smt2", "sympy", "python", "c", "text")
+EXPRESSION_FORMATS = ("smt2", "sympy", "python", "c", "julia", "text")
+MODEL_TYPES = ("float32", "float64", "int8", "int16", "int32", "int64",
+               "uint8", "uint16", "uint32", "uint64", "bool")
 
 
 def canonical_address(value):
@@ -211,15 +213,71 @@ def _cfg_claim(data, entry=None):
 
 
 # -- equation_recovery ------------------------------------------------------ #
+def _signals(value, label):
+    if not isinstance(value, list) or not value:
+        return f"`{label}` must be a non-empty list"
+    for i, sig in enumerate(value):
+        if not (isinstance(sig, dict) and isinstance(sig.get("name"), str) and sig["name"]):
+            return f"{label}[{i}] needs a `name`"
+        if sig.get("type") not in MODEL_TYPES:
+            return f"{label}[{i}].type must be one of {', '.join(MODEL_TYPES)}"
+    return None
+
+
+def _model(v):
+    """A mathematical model: what the function computes, as data. ``kind``
+    names its shape (e.g. ``piecewise``, ``guarded_function``,
+    ``state_transition``); ``inputs``/``outputs`` are typed signals; the rest
+    is kind-specific and compared as a whole."""
+    if not isinstance(v, dict):
+        return v, "must be an object"
+    if not (isinstance(v.get("kind"), str) and v["kind"]):
+        return v, "needs a `kind`"
+    for label in ("inputs", "outputs"):
+        problem = _signals(v.get(label), label)
+        if problem:
+            return v, problem
+    return v, None
+
+
+def _program(v):
+    if not (isinstance(v, dict) and isinstance(v.get("language"), str) and v["language"]
+            and isinstance(v.get("source"), str) and v["source"].strip()):
+        return v, "must be `{language, source, entry?}`"
+    return v, None
+
+
+def _object(v):
+    return (v, None) if isinstance(v, dict) else (v, "must be an object")
+
+
+def _host_paths(value, found):
+    if isinstance(value, str):
+        if value.startswith("/") and "/" in value[1:]:
+            found.append(value)
+    elif isinstance(value, dict):
+        for x in value.values():
+            _host_paths(x, found)
+    elif isinstance(value, list):
+        for x in value:
+            _host_paths(x, found)
+    return found
+
+
 def _equation(key, data, errors, warnings):
-    if not (_present(data.get("recovered_expression")) or _present(data.get("explanation"))):
-        errors.append("one of `recovered_expression` or `explanation` is required")
+    if not any(_present(data.get(k)) for k in ("model", "recovered_expression", "explanation")):
+        errors.append("one of `model`, `recovered_expression` or `explanation` is required")
+    if isinstance(data.get("model"), dict):
+        paths = _host_paths(data["model"], [])
+        if paths:
+            warnings.append(f"`model` contains host paths (e.g. {paths[0]!r}); a claim should be portable")
 
 
 def _equation_claim(data):
-    if _present(data.get("recovered_expression")):
-        return {"recovered_expression": data["recovered_expression"]}
-    return {"explanation": data.get("explanation")}
+    for field in ("model", "recovered_expression", "explanation"):
+        if _present(data.get(field)):
+            return {field: data[field]}
+    return {}
 
 
 def _explanation():
@@ -269,15 +327,22 @@ CATEGORIES = {c.name: c for c in [
         "the name (`known_function`), as in signature_matching"),
     Category(
         "equation_recovery", "What does this function compute?",
-        {"recovered_expression": Field(_expression, "string", "The recovered expression (a number is accepted and stringified).",
+        {"model": Field(_model, "model", "The mathematical model: `{kind, inputs, outputs, ...}` with typed "
+                                         "signals (" + ", ".join(MODEL_TYPES) + "). The claim when given.",
+                        strict=True),
+         "program": Field(_program, "program", "An executable form of the model: `{language, source, entry}` "
+                                               "(e.g. a standalone Julia program). Evidence, not compared."),
+         "validation": Field(_object, "object", "How the model was checked (status, checks, error bounds). Evidence."),
+         "recovered_expression": Field(_expression, "string", "The recovered expression, or a readable rendering "
+                                       "of `model` (a number is accepted and stringified).",
                                        strict=True),
          "expression_format": Field(_one_of(EXPRESSION_FORMATS), "string",
                                     "Notation of `recovered_expression`: " + ", ".join(EXPRESSION_FORMATS) + "."),
          "explanation": Field(_text, "string", "Free-form markdown explaining the result. "
-                                               "Give `recovered_expression`, `explanation` or both.",
+                                               "Give at least one of `model`, `recovered_expression` and `explanation`.",
                               strict=True)},
         _equation_claim,
-        "the expression, or the explanation when there is no expression",
+        "the model when given, else the expression, else the explanation",
         normalize=_equation),
 ]}
 

@@ -18,10 +18,15 @@ Example::
     shm_size = "1g"
     tiers    = ["smoke", "full"]
     e2e_timeout = 1800
+    env_passthrough = ["MYTOOL_MODE"]   # forwarded to the container when set
 
     [[mounts]]
     cache  = "job_outputs"
     target = "/opt/mytool/job_outputs"
+
+    [[host_mounts]]             # an existing host tree the operator points at
+    env       = "MYTOOL_HOME"   # operator sets MYTOOL_HOME=/opt/mytool on the orchestrator
+    read_only = true
 
     [llm]                       # uses the fleet's shared LLM
     env = { url = "MYTOOL_LLM_URL", model = "MYTOOL_LLM_MODEL" }
@@ -36,6 +41,13 @@ Example::
 at inside the worker container. This is how a plugin family that needs state to
 survive a container restart asks for it, without the core knowing what that
 state is.
+
+``host_mounts[].env`` names an environment variable of the *orchestrator*;
+when the operator sets it to an absolute, existing directory, that directory
+is bind-mounted at the same path inside the container (tools whose installs
+record absolute paths need that) and the variable is forwarded too. The
+manifest never names a host path itself: unset, nothing is mounted.
+``env_passthrough`` lists further orchestrator variables to forward when set.
 
 ``[display.<category>]`` says how results posted to ``<category>`` read on the
 dashboard, the REST API and ``libxbin`` -- the core knows no category's
@@ -91,6 +103,32 @@ def manifest_weight(manifest):
         return max(0.0, min(1.0, float(manifest["weight"])))
     except (KeyError, TypeError, ValueError):
         return None
+
+
+_ENV_VAR = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+
+
+def manifest_host_mounts(manifest, environ=None):
+    """``(mounts, missing)``: ``mounts`` is ``[(var, path, read_only)]`` for each
+    ``[[host_mounts]]`` whose variable the operator set to an existing absolute
+    directory; ``missing`` lists the declared variables that are not."""
+    environ = os.environ if environ is None else environ
+    mounts, missing = [], []
+    for entry in manifest.get("host_mounts", []) or []:
+        if not isinstance(entry, dict) or not _ENV_VAR.match(str(entry.get("env", ""))):
+            continue
+        var = entry["env"]
+        path = environ.get(var, "")
+        if path.startswith("/") and os.path.isdir(path):
+            mounts.append((var, os.path.normpath(path), bool(entry.get("read_only", True))))
+        else:
+            missing.append(var)
+    return mounts, missing
+
+
+def manifest_env_passthrough(manifest):
+    names = manifest.get("env_passthrough") or []
+    return [n for n in names if isinstance(n, str) and _ENV_VAR.match(n)] if isinstance(names, list) else []
 
 
 def manifest_mounts(manifest, cache_dir):

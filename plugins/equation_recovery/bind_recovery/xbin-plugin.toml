@@ -1,0 +1,42 @@
+name     = "bind_recovery"
+category = "equation_recovery"
+# BIND: validated models (binary-derived guards + PySR numerics) checked against
+# fresh executions of the original binary. Strong evidence when it admits one.
+weight   = 1.0
+# The guest RAM of the emulator BIND runs is backed by /dev/shm.
+shm_size = "2g"
+# A long run: observe, fit, validate, per dependency level.
+e2e_timeout = 5400
+# live (default): recover in a fresh session. saved: publish the models already
+# saved in the binary's profile, without new fits.
+env_passthrough = ["BIND_MODE", "BIND_TIMEOUT", "BIND_WORKERS"]
+
+# BIND is an operator install, not baked into the image: its virtualenv, FastDyn
+# build and Julia depot record absolute paths, so each tree is mounted at its own
+# path. Set these on the orchestrator; unset, the plugin starts and says so.
+[[host_mounts]]
+env       = "BIND_ROOT"          # the BIND checkout (holds profiles and saved models)
+read_only = false                # BIND takes locks and writes exports in its artifact tree
+[[host_mounts]]
+env       = "BIND_DEPS"          # bind-venv/, FastDyn/ (with its QEMU build), PySR/
+read_only = false                # juliacall locks its environment
+[[host_mounts]]
+env       = "BIND_JULIA_DEPOT"   # the Julia depot PySR was precompiled into (e.g. ~/.julia)
+read_only = true
+
+[[mounts]]
+cache  = "sessions"
+target = "/var/lib/bind"
+
+[display.equation_recovery]
+headline = [
+  "{recovered_expression}",
+  "{explanation}",
+]
+details = [
+  { field = "recovered_expression", label = "Model" },
+  { field = "explanation", label = "Scope" },
+  { field = "validation", label = "Validation" },
+  { field = "model", label = "Model (structured)" },
+  { field = "program", label = "Julia program" },
+]
