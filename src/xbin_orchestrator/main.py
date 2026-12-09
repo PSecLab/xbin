@@ -158,6 +158,23 @@ def _item_lock(bb_key):
             lock = _item_locks[bb_key] = threading.Lock()
         return lock
 
+def _register_binary(path, filename):
+    """Record an uploaded binary under its identity (sha256 of its bytes) and
+    make it the current one. Results are attributed to a binary by this id."""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    binary = {"id": h.hexdigest(), "filename": filename, "size": os.path.getsize(path),
+              "uploaded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    r.hset("xbin:binaries", binary["id"], json.dumps(binary))
+    r.set("xbin:current_binary", binary["id"])
+    return binary
+
+def _binary(binary_id):
+    raw = r.hget("xbin:binaries", binary_id) if binary_id else None
+    return json.loads(raw) if raw else None
+
 def _canonical_item_key(category, item_key):
     """The blackboard key for ``item_key``: canonical address form in a
     category with a standard format, unchanged otherwise."""
@@ -340,7 +357,8 @@ async def upload_binary(background_tasks: BackgroundTasks, file: UploadFile = Fi
         else:
             sys_log(f"Upload: reference '{reference_name}' not found in library; using baked default")
     analyses = [a.strip() for a in requested_analyses.split(",") if a.strip()]
-    sys_log(f"Upload: {file.filename} for {analyses}")
+    binary = _register_binary(file_path, file.filename)
+    sys_log(f"Upload: {file.filename} (sha256 {binary['id'][:12]}...) for {analyses}")
 
     # Auto-spawn plugin containers for any requested analysis categories if currently STOPPED
     if analyses:
@@ -351,8 +369,9 @@ async def upload_binary(background_tasks: BackgroundTasks, file: UploadFile = Fi
                     sys_log(f"Auto-spawning plugin container: {p['category']}/{p['name']}")
                     background_tasks.add_task(bg_start_plugin, p["name"], p["category"])
 
-    r.publish("xbin:events", json.dumps({"type": "NEW_BINARY", "filename": file.filename, "path": f"/app/uploads/{file.filename}", "requested_analyses": analyses}))
-    return {"status": "success"}
+    r.publish("xbin:events", json.dumps({"type": "NEW_BINARY", "filename": file.filename, "path": f"/app/uploads/{file.filename}",
+                                         "requested_analyses": analyses, "binary_id": binary["id"]}))
+    return {"status": "success", "binary_id": binary["id"]}
 
 @app.get("/api/v1/plugins/{name}/logs")
 def get_plugin_logs(name: str, category: str):
@@ -758,6 +777,31 @@ def shutdown_backend():
         os._exit(0)
     threading.Thread(target=kill_server).start()
     return {"status": "shutting_down"}
+
+@app.get("/api/v1/binaries")
+def get_binaries():
+    """Every binary uploaded this session, and which one is current."""
+    binaries = [json.loads(v) for v in r.hvals("xbin:binaries")]
+    return {"current": r.get("xbin:current_binary"),
+            "binaries": sorted(binaries, key=lambda b: b.get("uploaded_at", ""))}
+
+@app.get("/api/v1/functions")
+def get_functions(binary_id: str = ""):
+    """Everything known about each function of a binary (default: the current
+    one), in the standard format only -- see standards.function_view."""
+    binary_id = binary_id or r.get("xbin:current_binary") or ""
+    binary = _binary(binary_id)
+    if binary_id and binary is None:
+        raise HTTPException(status_code=404, detail=f"unknown binary {binary_id}")
+    boards = {}
+    for cat in standards.CATEGORIES:
+        board = {}
+        for key in r.keys(f"xbin:bb:{cat}:*"):
+            raw = r.get(key)
+            if raw:
+                board[key.split(":", 3)[3]] = json.loads(raw)
+        boards[cat] = board
+    return standards.function_view(boards, binary)
 
 @app.get("/api/v1/standards")
 def get_standards():
@@ -1411,11 +1455,22 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
             sys_log(f"Result breaks format (accepted, XBIN_SCHEMA_MODE=warn): {problem}")
         bb_key = f"xbin:bb:{cat}:{item_key}"
         hyp_id = standards.hypothesis_id(cat, data, item_key)
+        # Which binary this is about: the SDK sends the id of the binary its
+        # worker is handling; otherwise assume the current upload.
+        binary_id = getattr(request, "binary_id", "") or r.get("xbin:current_binary") or ""
 
         with _item_lock(bb_key):
             state = json.loads(r.get(bb_key)) if r.exists(bb_key) else {"status": "PENDING", "hypotheses": [], "verifications": []}
             if "verifications" not in state:
                 state["verifications"] = []
+            # The board holds one binary's answer per item: a result about a
+            # different binary supersedes the old item instead of competing
+            # with claims about other code.
+            if binary_id and state.get("binary_id") and state["binary_id"] != binary_id:
+                sys_log(f"{cat}/{item_key}: results for binary {state['binary_id'][:12]} superseded by {binary_id[:12]}")
+                state = {"status": "PENDING", "hypotheses": [], "verifications": []}
+            if binary_id:
+                state["binary_id"] = binary_id
 
             # Deduplication: Check if this data already exists as a hypothesis
             existing = next((h for h in state["hypotheses"] if h.get("id") == hyp_id), None)
@@ -1455,7 +1510,8 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
                 "item_key": item_key,
                 "new_hypothesis": new_hyp,
                 "top_hypothesis": state["hypotheses"][0],
-                "status": status
+                "status": status,
+                "binary_id": state.get("binary_id", ""),
             }))
         return orchestrator_pb2.PostResultResponse(accepted=True, current_status=status)
 
@@ -1526,7 +1582,8 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
                 "verification_stamp": stamp,
                 "top_hypothesis": state["hypotheses"][0] if state.get("hypotheses") else None,
                 "status": state.get("status", "RESOLVED"),
-                "is_verification": True
+                "is_verification": True,
+                "binary_id": state.get("binary_id", ""),
             }))
 
         return orchestrator_pb2.SubmitVerificationResponse(accepted=True, error_message="")
@@ -1559,7 +1616,8 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
                 "new_hypothesis": target_hyp,
                 "top_hypothesis": state["hypotheses"][0],
                 "status": status,
-                "is_rank_update": True
+                "is_rank_update": True,
+                "binary_id": state.get("binary_id", ""),
             }))
         return orchestrator_pb2.UpdateRankResponse(accepted=True)
 

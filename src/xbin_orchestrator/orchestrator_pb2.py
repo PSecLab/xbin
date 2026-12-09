@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12orchestrator.proto\x12\x0corchestrator\"\xa5\x01\n\x0fRegisterRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x14\n\x0c\x62\x61\x63kend_name\x18\x02 \x01(\t\x12\x15\n\ranalysis_type\x18\x03 \x01(\t\x12\x14\n\x0cis_validator\x18\x04 \x01(\x08\x12\x11\n\tis_ranker\x18\x05 \x01(\x08\x12\x14\n\x0c\x64isplay_name\x18\x06 \x01(\t\x12\x13\n\x0b\x64\x65scription\x18\x07 \x01(\t\"#\n\x10RegisterResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\"=\n\x10HeartbeatRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x16\n\x0estatus_message\x18\x02 \x01(\t\")\n\x11HeartbeatResponse\x12\x14\n\x0c\x61\x63knowledged\x18\x01 \x01(\x08\"{\n\x11PostResultRequest\x12\x15\n\ranalysis_type\x18\x01 \x01(\t\x12\x10\n\x08item_key\x18\x02 \x01(\t\x12\x13\n\x0bresult_data\x18\x03 \x01(\t\x12\x12\n\nconfidence\x18\x04 \x01(\x02\x12\x14\n\x0c\x62\x61\x63kend_name\x18\x05 \x01(\t\"U\n\x12PostResultResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x16\n\x0e\x63urrent_status\x18\x02 \x01(\t\x12\x15\n\rerror_message\x18\x03 \x01(\t\"\xd2\x01\n\x19SubmitVerificationRequest\x12\x15\n\ranalysis_type\x18\x01 \x01(\t\x12\x10\n\x08item_key\x18\x02 \x01(\t\x12\x11\n\ttarget_id\x18\x03 \x01(\t\x12\x0f\n\x07verdict\x18\x04 \x01(\t\x12\x17\n\nconfidence\x18\x05 \x01(\x02H\x00\x88\x01\x01\x12\x10\n\x08\x65vidence\x18\x06 \x01(\t\x12\x14\n\x0c\x62\x61\x63kend_name\x18\x07 \x01(\t\x12\x18\n\x10verifier_version\x18\x08 \x01(\tB\r\n\x0b_confidence\"E\n\x1aSubmitVerificationResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x15\n\rerror_message\x18\x02 \x01(\t\"\x83\x01\n\x11UpdateRankRequest\x12\x15\n\ranalysis_type\x18\x01 \x01(\t\x12\x10\n\x08item_key\x18\x02 \x01(\t\x12\x1c\n\x14target_hypothesis_id\x18\x03 \x01(\t\x12\x11\n\tnew_score\x18\x04 \x01(\x02\x12\x14\n\x0c\x62\x61\x63kend_name\x18\x05 \x01(\t\"&\n\x12UpdateRankResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x32\xbf\x03\n\x13OrchestratorService\x12O\n\x0eRegisterWorker\x12\x1d.orchestrator.RegisterRequest\x1a\x1e.orchestrator.RegisterResponse\x12O\n\nPostResult\x12\x1f.orchestrator.PostResultRequest\x1a .orchestrator.PostResultResponse\x12g\n\x12SubmitVerification\x12\'.orchestrator.SubmitVerificationRequest\x1a(.orchestrator.SubmitVerificationResponse\x12O\n\nUpdateRank\x12\x1f.orchestrator.UpdateRankRequest\x1a .orchestrator.UpdateRankResponse\x12L\n\tHeartbeat\x12\x1e.orchestrator.HeartbeatRequest\x1a\x1f.orchestrator.HeartbeatResponseb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12orchestrator.proto\x12\x0corchestrator\"\xa5\x01\n\x0fRegisterRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x14\n\x0c\x62\x61\x63kend_name\x18\x02 \x01(\t\x12\x15\n\ranalysis_type\x18\x03 \x01(\t\x12\x14\n\x0cis_validator\x18\x04 \x01(\x08\x12\x11\n\tis_ranker\x18\x05 \x01(\x08\x12\x14\n\x0c\x64isplay_name\x18\x06 \x01(\t\x12\x13\n\x0b\x64\x65scription\x18\x07 \x01(\t\"#\n\x10RegisterResponse\x12\x0f\n\x07success\x18\x01 \x01(\x08\"=\n\x10HeartbeatRequest\x12\x11\n\tworker_id\x18\x01 \x01(\t\x12\x16\n\x0estatus_message\x18\x02 \x01(\t\")\n\x11HeartbeatResponse\x12\x14\n\x0c\x61\x63knowledged\x18\x01 \x01(\x08\"\x8e\x01\n\x11PostResultRequest\x12\x15\n\ranalysis_type\x18\x01 \x01(\t\x12\x10\n\x08item_key\x18\x02 \x01(\t\x12\x13\n\x0bresult_data\x18\x03 \x01(\t\x12\x12\n\nconfidence\x18\x04 \x01(\x02\x12\x14\n\x0c\x62\x61\x63kend_name\x18\x05 \x01(\t\x12\x11\n\tbinary_id\x18\x06 \x01(\t\"U\n\x12PostResultResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x16\n\x0e\x63urrent_status\x18\x02 \x01(\t\x12\x15\n\rerror_message\x18\x03 \x01(\t\"\xd2\x01\n\x19SubmitVerificationRequest\x12\x15\n\ranalysis_type\x18\x01 \x01(\t\x12\x10\n\x08item_key\x18\x02 \x01(\t\x12\x11\n\ttarget_id\x18\x03 \x01(\t\x12\x0f\n\x07verdict\x18\x04 \x01(\t\x12\x17\n\nconfidence\x18\x05 \x01(\x02H\x00\x88\x01\x01\x12\x10\n\x08\x65vidence\x18\x06 \x01(\t\x12\x14\n\x0c\x62\x61\x63kend_name\x18\x07 \x01(\t\x12\x18\n\x10verifier_version\x18\x08 \x01(\tB\r\n\x0b_confidence\"E\n\x1aSubmitVerificationResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x12\x15\n\rerror_message\x18\x02 \x01(\t\"\x83\x01\n\x11UpdateRankRequest\x12\x15\n\ranalysis_type\x18\x01 \x01(\t\x12\x10\n\x08item_key\x18\x02 \x01(\t\x12\x1c\n\x14target_hypothesis_id\x18\x03 \x01(\t\x12\x11\n\tnew_score\x18\x04 \x01(\x02\x12\x14\n\x0c\x62\x61\x63kend_name\x18\x05 \x01(\t\"&\n\x12UpdateRankResponse\x12\x10\n\x08\x61\x63\x63\x65pted\x18\x01 \x01(\x08\x32\xbf\x03\n\x13OrchestratorService\x12O\n\x0eRegisterWorker\x12\x1d.orchestrator.RegisterRequest\x1a\x1e.orchestrator.RegisterResponse\x12O\n\nPostResult\x12\x1f.orchestrator.PostResultRequest\x1a .orchestrator.PostResultResponse\x12g\n\x12SubmitVerification\x12\'.orchestrator.SubmitVerificationRequest\x1a(.orchestrator.SubmitVerificationResponse\x12O\n\nUpdateRank\x12\x1f.orchestrator.UpdateRankRequest\x1a .orchestrator.UpdateRankResponse\x12L\n\tHeartbeat\x12\x1e.orchestrator.HeartbeatRequest\x1a\x1f.orchestrator.HeartbeatResponseb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -39,18 +39,18 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_HEARTBEATREQUEST']._serialized_end=302
   _globals['_HEARTBEATRESPONSE']._serialized_start=304
   _globals['_HEARTBEATRESPONSE']._serialized_end=345
-  _globals['_POSTRESULTREQUEST']._serialized_start=347
-  _globals['_POSTRESULTREQUEST']._serialized_end=470
-  _globals['_POSTRESULTRESPONSE']._serialized_start=472
-  _globals['_POSTRESULTRESPONSE']._serialized_end=557
-  _globals['_SUBMITVERIFICATIONREQUEST']._serialized_start=560
-  _globals['_SUBMITVERIFICATIONREQUEST']._serialized_end=770
-  _globals['_SUBMITVERIFICATIONRESPONSE']._serialized_start=772
-  _globals['_SUBMITVERIFICATIONRESPONSE']._serialized_end=841
-  _globals['_UPDATERANKREQUEST']._serialized_start=844
-  _globals['_UPDATERANKREQUEST']._serialized_end=975
-  _globals['_UPDATERANKRESPONSE']._serialized_start=977
-  _globals['_UPDATERANKRESPONSE']._serialized_end=1015
-  _globals['_ORCHESTRATORSERVICE']._serialized_start=1018
-  _globals['_ORCHESTRATORSERVICE']._serialized_end=1465
+  _globals['_POSTRESULTREQUEST']._serialized_start=348
+  _globals['_POSTRESULTREQUEST']._serialized_end=490
+  _globals['_POSTRESULTRESPONSE']._serialized_start=492
+  _globals['_POSTRESULTRESPONSE']._serialized_end=577
+  _globals['_SUBMITVERIFICATIONREQUEST']._serialized_start=580
+  _globals['_SUBMITVERIFICATIONREQUEST']._serialized_end=790
+  _globals['_SUBMITVERIFICATIONRESPONSE']._serialized_start=792
+  _globals['_SUBMITVERIFICATIONRESPONSE']._serialized_end=861
+  _globals['_UPDATERANKREQUEST']._serialized_start=864
+  _globals['_UPDATERANKREQUEST']._serialized_end=995
+  _globals['_UPDATERANKRESPONSE']._serialized_start=997
+  _globals['_UPDATERANKRESPONSE']._serialized_end=1035
+  _globals['_ORCHESTRATORSERVICE']._serialized_start=1038
+  _globals['_ORCHESTRATORSERVICE']._serialized_end=1485
 # @@protoc_insertion_point(module_scope)

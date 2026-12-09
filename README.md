@@ -18,6 +18,7 @@ Traditional binary analysis tools are often isolated silos. **xbin** changes thi
 
 - **Multi-Analysis Support**: Separate blackboards for `symbol_matching`, `cfg_generation`, `decompilation`, and more.
 - **Standard result formats**: in the known analyses (function boundaries, CFGs, signature/symbol matching, equation recovery) every tool keys results by function address and states its claim the same way, so results from different tools line up and agreeing tools reinforce one hypothesis. The orchestrator enforces it. See [Result formats](docs/result_formats.md).
+- **Tool-independent results**: `client.functions()` returns one record per function joining every known analysis's answer, in the standard format only, so downstream code never depends on which tools ran. `xbin-report` is a ready-made report and exporter built on it.
 - **The Triad Architecture**: Build tools as **Producers** (Analyzers), **Verifiers** (Validators), or **Judges** (Rankers).
 - **Consensus Visualizer**: Interactive Cytoscape.js graphs that show "vouches" (which tools agreed on which node/edge), checkmarks for verified results, and the active Ranker algorithm.
 - **Reactive SDK**: A class-based Python SDK that abstracts away all gRPC/Docker boilerplate.
@@ -193,6 +194,7 @@ message PostResultRequest {
   string result_data   = 3; // JSON-encoded analysis payload
   float confidence     = 4; // 0.0 to 1.0
   string backend_name  = 5; // e.g. "angr_cfg"
+  string binary_id     = 6; // sha256 of the binary; filled in by the SDK
 }
 ```
 

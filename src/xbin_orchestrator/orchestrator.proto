@@ -38,6 +38,7 @@ message PostResultRequest {
   string result_data = 3;
   float confidence = 4;
   string backend_name = 5;
+  string binary_id = 6; // sha256 of the binary this result is about; the SDK fills it from the event being handled
 }
 
 message PostResultResponse {

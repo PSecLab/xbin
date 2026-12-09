@@ -6,8 +6,9 @@ keyed by the function's address, `{"known_function", "library"}`.
 
 FLIRT signatures describe the first bytes of known functions, so they are matched
 at function starts, and this plugin does not find functions itself. It matches at
-the starts other plugins post to **`function_boundary`**, both those already on
-the board when a binary arrives and those posted afterwards. **Run it alongside a
+the starts other plugins post to **`function_boundary`**: those already known when a
+binary arrives (read through the standard per-function view, `xbin.functions()`)
+and those posted afterwards. **Run it alongside a
 `function_boundary` plugin**, or it has nothing to match.
 
 Addresses are mapped to file bytes through the ELF program headers or the PE

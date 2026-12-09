@@ -20,6 +20,11 @@ from .models import (
     HypothesisDisplay,
     ItemDisplay,
     LLMStatus,
+    Binary,
+    Answer,
+    Finding,
+    Function,
+    FunctionView,
 )
 
 __version__ = "0.2.0"
@@ -55,4 +60,9 @@ __all__ = [
     "HypothesisDisplay",
     "ItemDisplay",
     "LLMStatus",
+    "Binary",
+    "Answer",
+    "Finding",
+    "Function",
+    "FunctionView",
 ]

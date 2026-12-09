@@ -58,6 +58,7 @@ class Worker:
         
         self.on_binary_handler = None
         self.on_update_handler = None
+        self.binary_id = ""           # sha256 of the binary being handled (from NEW_BINARY)
         
         self.orchestrator_addr = os.getenv("XBIN_ORCHESTRATOR", "localhost:50051")
         self.redis_host = os.getenv("REDIS_HOST", "localhost")
@@ -124,7 +125,8 @@ class Worker:
         try:
             resp = self._stub.PostResult(orchestrator_pb2.PostResultRequest(
                 analysis_type=target_cat, item_key=str(item_key),
-                result_data=json.dumps(data), confidence=confidence, backend_name=self.name
+                result_data=json.dumps(data), confidence=confidence, backend_name=self.name,
+                binary_id=self.binary_id or "",
             ))
         except Exception as e:
             print(f"[ERROR] Post failed for {item_key}: {e}")
@@ -181,6 +183,15 @@ class Worker:
         except Exception as e:
             print(f"[ERROR] Rank update failed for {item_key}: {e}")
 
+    def functions(self, binary_id: Optional[str] = None):
+        url = f"{self.rest_url}/api/v1/functions"
+        binary_id = binary_id or self.binary_id
+        try:
+            resp = requests.get(url, params={"binary_id": binary_id} if binary_id else None, timeout=10)
+            return resp.json() if resp.ok else None
+        except Exception:
+            return None
+
     def get_analysis(self, category: str, item_key: Optional[str] = None):
         url = f"{self.rest_url}/api/v1/blackboard/{category}"
         if item_key: url += f"/{item_key}"
@@ -205,12 +216,20 @@ class Worker:
                 if message["type"] == "message":
                     event = json.loads(message["data"])
                     
-                    if event["type"] == "NEW_BINARY" and self.on_binary_handler:
-                        print(f"[*] Event: New Binary {event['filename']}")
-                        self.on_binary_handler(event["path"], event.get("requested_analyses", []))
-                        
+                    if event["type"] == "NEW_BINARY":
+                        # Results posted from now on are about this binary
+                        # (until the next one): post_result attaches its id.
+                        self.binary_id = event.get("binary_id") or ""
+                        if self.on_binary_handler:
+                            print(f"[*] Event: New Binary {event['filename']}")
+                            self.on_binary_handler(event["path"], event.get("requested_analyses", []))
+
                     elif event["type"] == "BLACKBOARD_UPDATE" and self.on_update_handler:
                         self._current_item_key = event["item_key"]
+                        # A result posted in reaction to an item is about that
+                        # item's binary.
+                        outer_binary = self.binary_id
+                        self.binary_id = event.get("binary_id") or outer_binary
                         try:
                             self.on_update_handler(
                                 event["analysis_type"], 
@@ -220,6 +239,7 @@ class Worker:
                             )
                         finally:
                             self._current_item_key = None
+                            self.binary_id = outer_binary
         except Exception as e:
             print(f"[CRITICAL] Event loop crash: {e}")
             traceback.print_exc()
@@ -321,6 +341,18 @@ def post_result(item_key: Any, data: Any, confidence: float, category: Optional[
         return _current_worker.post_result(item_key, data, confidence, category)
     print("[ERROR] No active worker. Call @xbin.plugin first.")
     return False
+
+def functions(binary_id: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Everything the blackboard knows about each function of a binary, in the
+    standard format only (docs/result_formats.md#reading-results): ``{"binary",
+    "functions": [{"address", "findings": {category: {...}}}]}``. Defaults to
+    the binary this worker is handling. None if the orchestrator is unreachable.
+    Build on this rather than on ``get_analysis``: it names no tool and carries
+    no tool-specific fields, so it keeps working as tools come and go."""
+    if _current_worker:
+        return _current_worker.functions(binary_id)
+    print("[ERROR] No active worker. Call @xbin.plugin first.")
+    return None
 
 def canonical_address(value) -> Optional[str]:
     """The standard spelling of an address (``0x401000``), or None."""

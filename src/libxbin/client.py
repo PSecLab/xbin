@@ -22,7 +22,34 @@ from .models import (
     HypothesisDisplay,
     ItemDisplay,
     LLMStatus,
+    Binary,
+    Answer,
+    Finding,
+    Function,
+    FunctionView,
 )
+
+
+def _answer(a: Dict[str, Any]) -> Answer:
+    return Answer(id=a.get("id", ""), claim=a.get("claim") or {}, score=a.get("score", 0.0),
+                  confidence=a.get("confidence", 0.0), producers=a.get("producers") or [],
+                  verified_by=a.get("verified_by") or [], rejected_by=a.get("rejected_by") or [])
+
+
+def parse_function_view(data: Dict[str, Any]) -> FunctionView:
+    """A /api/v1/functions response (or a saved export of one) as dataclasses."""
+    functions = []
+    for fn in data.get("functions") or []:
+        findings = {
+            cat: Finding(category=cat, status=f.get("status") or "", best=_answer(f["best"]),
+                         alternatives=[_answer(a) for a in f.get("alternatives") or []])
+            for cat, f in (fn.get("findings") or {}).items()
+        }
+        functions.append(Function(address=fn["address"], findings=findings))
+    b = data.get("binary")
+    return FunctionView(binary=Binary(**{k: b[k] for k in ("id", "filename", "size", "uploaded_at") if k in b}) if b else None,
+                        functions=functions, view_version=data.get("view_version", 1),
+                        format_version=data.get("format_version", 1))
 
 
 def _stamp(v: Dict[str, Any], default_target: str = "") -> VerificationStamp:
@@ -285,6 +312,20 @@ class XbinClient:
             )
 
         return parsed
+
+    def binaries(self) -> Tuple[Optional[str], List[Binary]]:
+        """``(current binary id, every binary uploaded this session)``."""
+        data = self._request("GET", "/api/v1/binaries")
+        return data.get("current"), [Binary(**{k: b[k] for k in ("id", "filename", "size", "uploaded_at") if k in b})
+                                     for b in data.get("binaries") or []]
+
+    def functions(self, binary_id: Optional[str] = None) -> FunctionView:
+        """Everything known about each function of a binary (default: the
+        current one), from the known categories, in their standard format
+        only. Build downstream analyses on this: it names no tool and carries
+        no tool-specific fields, so it keeps working as tools change."""
+        params = {"binary_id": binary_id} if binary_id else None
+        return parse_function_view(self._request("GET", "/api/v1/functions", params=params))
 
     def get_standards(self) -> Dict[str, Any]:
         """The standard result formats of the known categories (item key,

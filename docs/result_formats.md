@@ -144,6 +144,73 @@ Give `recovered_expression`, `explanation` or both.
  "explanation": "Celsius to Fahrenheit."}
 ```
 
+## Which binary a result is about
+
+Plugins never say which binary a result belongs to, and the result format has no field
+for it. The platform attaches it:
+
+- **Upload:** the binary is identified by the **sha256 of its bytes**, recorded under
+  `GET /api/v1/binaries`, made current, and announced with `NEW_BINARY` as `binary_id`.
+- **SDK:** sends the id of the binary its worker is handling with every result. That's
+  the binary from the last `NEW_BINARY`, or, for a result posted in reaction to an
+  update, the binary of the item that changed. Plugins don't change.
+- **Orchestrator:** records it on the item (`binary_id`).
+  - The board holds **one binary's answer per item**: a result about a different
+    binary replaces the old item rather than competing with claims about other code.
+  - A result from a pre-binary-identity SDK is attributed to the current upload.
+
+## Reading results
+
+Producers write the standard; consumers should read **only** the standard, so they keep
+working as tools are added, swapped or removed. The per-function view is exactly that:
+
+| From | Call |
+|---|---|
+| REST | `GET /api/v1/functions[?binary_id=…]` (default: the current binary) |
+| a plugin | `xbin.functions()` (default: the binary the worker is handling) |
+| a script | `client.functions()` in libxbin, as typed `FunctionView` / `Function` records |
+
+The view has one record per function address, joining every known category's answer
+for that function:
+
+```json
+{"view_version": 1, "format_version": 1,
+ "binary": {"id": "7c631f…", "filename": "a.out", "size": 15952, "uploaded_at": "…"},
+ "functions": [
+   {"address": "0x1100",
+    "findings": {
+      "function_boundary": {
+        "status": "RESOLVED",
+        "best":         {"id": "…", "claim": {"end": "0x1136", "size": 54, "name_hint": "…"},
+                         "score": 0.9, "confidence": 1.0, "producers": ["…"],
+                         "verified_by": [], "rejected_by": []},
+        "alternatives": [{"claim": {"end": "0x1139", "size": 57}, "…": "…"}]},
+      "cfg_generation": {"…": "…"}}}]}
+```
+
+- **Standard fields only:** each `claim` holds just the category's standard fields. A
+  tool's extra fields never reach consumers; they stay on the raw blackboard for
+  debugging and display.
+- **Tool names are only attribution:** they appear as `producers`, and verifier names as
+  `verified_by` / `rejected_by`. Never as structure.
+- **Broken results are left out:** results that break the format (accepted under
+  `XBIN_SCHEMA_MODE=warn`) are not in the view.
+- **Free-form categories are not in the view.**
+- **`best` is the highest-scoring claim.** `status` is `CONFLICTED` when it and the
+  runner-up are within the conflict margin.
+
+`xbin-report` (in libxbin) is the reference downstream application. It is built on this
+view alone, and a test enforces that.
+
+```
+xbin-report                      # table for the current binary
+xbin-report --disputed           # only functions the tools disagree on
+xbin-report --json > a.json      # export the view; --load a.json reports it offline
+```
+
+If a consumer needs something the view does not carry, the standard is missing it. Add
+it to `standards.py`; don't route around the view.
+
 ## Changing a standard
 
 The standard is a contract between every tool in a category, so change it deliberately:

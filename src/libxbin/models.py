@@ -188,3 +188,107 @@ class FunctionBoundary:
     name_hint: Optional[str] = None
     confidence: float = 1.0
     backend: str = ""
+
+
+# --------------------------------------------------------------------------- #
+# The per-function view (/api/v1/functions): the known categories' results in
+# their standard format only. See docs/result_formats.md#reading-results.
+# --------------------------------------------------------------------------- #
+@dataclass
+class Binary:
+    """An uploaded binary. ``id`` is the sha256 of its bytes."""
+    id: str
+    filename: str = ""
+    size: int = 0
+    uploaded_at: str = ""
+
+
+@dataclass
+class Answer:
+    """One claim about a function: ``claim`` holds the category's standard
+    fields only (e.g. ``{"known_function": "memcpy", "library": "libc"}``)."""
+    id: str
+    claim: Dict[str, Any]
+    score: float
+    confidence: float
+    producers: List[str] = field(default_factory=list)
+    verified_by: List[str] = field(default_factory=list)
+    rejected_by: List[str] = field(default_factory=list)
+
+
+@dataclass
+class Finding:
+    """One category's answer about one function: the leading claim, the
+    competing ones, and the item's status (RESOLVED / CONFLICTED / PENDING)."""
+    category: str
+    status: str
+    best: Answer
+    alternatives: List[Answer] = field(default_factory=list)
+
+    @property
+    def disputed(self) -> bool:
+        return self.status == "CONFLICTED"
+
+
+@dataclass
+class Function:
+    """Everything known about one function, keyed by its entry address."""
+    address: str
+    findings: Dict[str, Finding] = field(default_factory=dict)
+
+    def claim(self, category: str) -> Optional[Dict[str, Any]]:
+        f = self.findings.get(category)
+        return f.best.claim if f else None
+
+    @property
+    def end(self) -> Optional[str]:
+        return (self.claim("function_boundary") or {}).get("end")
+
+    @property
+    def size(self) -> Optional[int]:
+        return (self.claim("function_boundary") or {}).get("size")
+
+    @property
+    def names(self) -> List[Tuple[str, Answer]]:
+        """Every candidate name, from signature and symbol matching, best first."""
+        out = []
+        for cat in ("signature_matching", "symbol_matching"):
+            f = self.findings.get(cat)
+            if f:
+                out += [(cat, a) for a in [f.best] + f.alternatives]
+        return sorted(out, key=lambda ca: ca[1].score, reverse=True)
+
+    @property
+    def name(self) -> Optional[str]:
+        names = self.names
+        return names[0][1].claim.get("known_function") if names else None
+
+    @property
+    def expression(self) -> Optional[str]:
+        return (self.claim("equation_recovery") or {}).get("recovered_expression")
+
+    @property
+    def cfg(self) -> Optional[Dict[str, Any]]:
+        return self.claim("cfg_generation")
+
+    @property
+    def disputed(self) -> List[str]:
+        """Categories whose tools disagree about this function."""
+        return [c for c, f in self.findings.items() if f.disputed]
+
+
+@dataclass
+class FunctionView:
+    binary: Optional[Binary]
+    functions: List[Function]
+    view_version: int = 1
+    format_version: int = 1
+
+    def __getitem__(self, address: str) -> Function:
+        return self._index()[address]
+
+    def get(self, address: str) -> Optional[Function]:
+        return self._index().get(address)
+
+    def _index(self) -> Dict[str, Function]:
+        return {f.address: f for f in self.functions}

@@ -154,6 +154,9 @@ Submit a new producer hypothesis. Returns `True` if it was recorded.
 - `confidence`: Your certainty (0.0 to 1.0).
 - `category`: Post to another category than the plugin's own.
 
+#### `xbin.functions(binary_id=None)`
+Everything known about each function of a binary (default: the one this worker is handling), in the standard format only: `{"binary", "functions": [{"address", "findings": {category: {"status", "best", "alternatives"}}}]}`. A plugin that builds on other tools' results should read them here rather than with `get_analysis`: it names no tool and carries no tool-specific fields. See [Reading results](result_formats.md#reading-results).
+
 #### `xbin.check_result(category, item_key, data)`
 What the orchestrator would object to in this result: a list of problems, empty when it conforms (or the category has no standard). Use it in a plugin's tests.
 

@@ -25,6 +25,7 @@ dependencies = [
 [project.scripts]
 xbin-orchestrator = "xbin_orchestrator.main:main"
 xbin-preflight = "xbin_orchestrator.preflight:main"
+xbin-report = "libxbin.report:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

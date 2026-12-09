@@ -89,10 +89,12 @@ class FlirtWorker:
             self.image = None
             return
         self.done = set()
-        # Boundaries posted before this event arrived; later ones come as updates.
-        board = xbin.get_analysis(BOUNDARIES) or {}
-        for item_key in (board.get("results") or {}):
-            self._match(item_key)
+        # Functions whose boundaries were found before this event arrived (read
+        # through the standard per-function view); later ones come as updates.
+        view = xbin.functions() or {}
+        for fn in view.get("functions") or []:
+            if BOUNDARIES in fn.get("findings", {}):
+                self._match(fn["address"])
 
     def on_update(self, category, item_key, new_hypothesis, top_hypothesis):
         if category == BOUNDARIES and new_hypothesis and self.image:

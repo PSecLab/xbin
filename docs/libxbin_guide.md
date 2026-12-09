@@ -90,6 +90,22 @@ client.bulk_start("function_boundary")
 
 ---
 
+## 🧭 Reading results through the standard
+
+```python
+from libxbin import XbinClient
+
+view = XbinClient().functions()            # the current binary
+for fn in view.functions:
+    print(fn.address, fn.end, fn.name, fn.expression, fn.disputed)
+    for category, finding in fn.findings.items():
+        print("  ", category, finding.best.claim, "by", finding.best.producers)
+```
+
+`Function` has shortcuts for the known questions (`end`, `size`, `name`, `names`,
+`cfg`, `expression`, `disputed`); `fn.claim(category)` works for any. The
+`xbin-report` command is a complete example built only on this.
+
 ## 📚 API Reference Summary
 
 | Method / Property | Description |
@@ -106,6 +122,8 @@ client.bulk_start("function_boundary")
 | `job.wait_for_results(timeout=60)` | Blocks until results populate on blackboard |
 | `client.get_blackboard(category)` | Returns a dictionary of `BlackboardItem` objects for a category |
 | `client.get_cfg(item_key)` | Returns `ConsensusCFG` with nodes & edges of the function at `item_key` (one graph per function) |
+| `client.functions(binary_id=None)` | Returns a `FunctionView`: one `Function` per address with every known category's `Finding` (best claim, alternatives, status, producers, verifiers), standard fields only. **Build downstream analyses on this.** See [Reading results](result_formats.md#reading-results) |
+| `client.binaries()` | Returns `(current binary id, [Binary])`; a binary's id is the sha256 of its bytes |
 | `client.get_standards()` | Returns the known categories' [standard result formats](result_formats.md) as the orchestrator enforces them |
 | `client.get_function_boundaries()` | Returns a list of sorted `FunctionBoundary` objects |
 | `client.get_summary(category, item_key)` | Returns a human-readable summary: the LLM's answer to the producer's declared prompt, else its declared headline |

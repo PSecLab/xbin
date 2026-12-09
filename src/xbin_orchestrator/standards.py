@@ -348,3 +348,81 @@ def describe():
     return {"format_version": FORMAT_VERSION,
             "item_key": "function entry address: lowercase 0x-hex, no zero padding",
             "categories": {name: c.describe() for name, c in CATEGORIES.items()}}
+
+
+# --------------------------------------------------------------------------- #
+# Reading results: the per-function view
+# --------------------------------------------------------------------------- #
+# What consumers get is decided here, once, from the standard alone: only the
+# standard fields of each claim, never a tool's extras, and never a tool's name
+# except as a producer or verifier. A downstream analysis built on it keeps
+# working as tools are added, swapped or removed.
+VIEW_VERSION = 1
+
+_CFG_NODE_KEYS = ("id", "size")
+_CFG_EDGE_KEYS = ("source", "target", "type")
+
+
+def _standard_fields(category, data):
+    cat = CATEGORIES[category]
+    out = {k: data[k] for k in cat.fields if isinstance(data, dict) and _present(data.get(k))}
+    if category == "cfg_generation":
+        out["nodes"] = [{k: n[k] for k in _CFG_NODE_KEYS if k in n}
+                        for n in out.get("nodes", []) if isinstance(n, dict)]
+        out["edges"] = [{k: e[k] for k in _CFG_EDGE_KEYS if k in e}
+                        for e in out.get("edges", []) if isinstance(e, dict)]
+    return out
+
+
+def _answer(category, hyp, stamps):
+    on_it = [s for s in stamps if s.get("target_id") == hyp.get("id")]
+    return {
+        "id": hyp.get("id"),
+        "claim": _standard_fields(category, hyp.get("data")),
+        "score": hyp.get("score", 0.0),
+        "confidence": hyp.get("raw_conf", 0.0),
+        "producers": hyp.get("producers") or [hyp.get("backend")],
+        "verified_by": sorted({s.get("verifier_name") for s in on_it if s.get("verdict") == "PASS"}),
+        "rejected_by": sorted({s.get("verifier_name") for s in on_it if s.get("verdict") == "FAIL"}),
+    }
+
+
+def finding(category, state):
+    """One category's answer about one function: the leading claim, the
+    item's status, and the competing claims, all in standard fields only.
+    Hypotheses that break the format (accepted in warn mode) are left out."""
+    stamps = state.get("verifications") or []
+    hyps = [h for h in state.get("hypotheses") or [] if not h.get("schema_errors")]
+    if not hyps:
+        return None
+    answers = [_answer(category, h, stamps) for h in hyps]
+    return {"status": state.get("status"), "best": answers[0], "alternatives": answers[1:]}
+
+
+def function_view(boards, binary=None):
+    """The per-function view of the known categories.
+
+    ``boards`` maps category -> {item_key: item state}, as stored on the
+    blackboard. With ``binary`` (a binary record with an ``id``), only items
+    about that binary are included. Returns ``{"view_version", "format_version",
+    "binary", "functions": [{"address", "findings": {category: finding}}]}``,
+    functions in address order."""
+    by_address = {}
+    binary_id = (binary or {}).get("id")
+    for category in CATEGORIES:
+        for item_key, state in (boards.get(category) or {}).items():
+            address = canonical_address(item_key)
+            if address is None or not isinstance(state, dict):
+                continue
+            if binary_id and state.get("binary_id") not in (binary_id, None, ""):
+                continue
+            f = finding(category, state)
+            if f:
+                by_address.setdefault(address, {})[category] = f
+    return {
+        "view_version": VIEW_VERSION,
+        "format_version": FORMAT_VERSION,
+        "binary": binary,
+        "functions": [{"address": a, "findings": by_address[a]}
+                      for a in sorted(by_address, key=lambda a: int(a, 16))],
+    }

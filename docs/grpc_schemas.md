@@ -35,6 +35,7 @@ The primary method for contributing producer hypotheses to the blackboard. This 
     - `result_data` (string): A **JSON-encoded string** containing the actual analysis payload.
     - `confidence` (float): The tool's certainty (0.0 to 1.0).
     - `backend_name` (string): The tool's identity.
+    - `binary_id` (string): sha256 of the binary the result is about. The SDK fills it from the event its worker is handling; if empty, the current upload is assumed. See [Which binary a result is about](result_formats.md#which-binary-a-result-is-about).
 - **Response (`PostResultResponse`)**:
     - `accepted` (bool): True if the hypothesis was recorded.
     - `current_status` (string): The new resolution status of the item (e.g., `RESOLVED`, `CONFLICTED`), or `REJECTED`.

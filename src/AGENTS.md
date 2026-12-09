@@ -38,6 +38,12 @@ In `XbinOrchestratorServicer.PostResult` / `SubmitVerification` / `UpdateRank`:
 - Hypothesis `id` = `sha256(sorted-json of the claim)[:12]`
   (`standards.hypothesis_id`), so backends making the same claim deduplicate
   onto one hypothesis as its `producers`, however their evidence differs.
+- Items record the binary they are about (`binary_id`, the sha256 of its
+  bytes): from `PostResultRequest.binary_id`, which the SDK fills from the
+  event its worker is handling, else `xbin:current_binary`. Events carry it.
+- Consumers read results through `standards.function_view` (served at
+  `/api/v1/functions`): standard fields only. Keep it that way --
+  `libxbin/report.py` is held to using nothing else by a test.
 - Item keys in known categories are canonical (`0x401000`). Every handler that
   takes an item key from outside -- gRPC or REST -- passes it through
   `_canonical_item_key` before building the Redis key.
