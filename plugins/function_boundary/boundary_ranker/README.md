@@ -1,26 +1,22 @@
 # `boundary_ranker` — function boundary ranker
 
-The **ranker** for `function_boundary`. Rewards boundary hypotheses that
-verifiers have independently confirmed.
+Applies the shared initial ranking rule (`vrank`,
+[docs/verification.md](../../../docs/verification.md#ranking)) to
+`function_boundary`. Its allowlist is `boundary.entry` and `boundary.extent`
+from [`boundary_validator`](../boundary_validator/README.md), each with weight 1.
 
-On every update for an item it reads the item's verification stamps and, for
-each hypothesis that at least one verifier has `PASS`ed, sets
+Every event recomputes the item from the producers' own `base_score`:
 
-    score = raw_conf + 0.5 * PASS verifiers  (+ 1.0 more once two or more)
+- a candidate with a usable contradiction (current, claim-scoped,
+  unconditional) scores `-1 + 0.25*base` and sinks below every
+  uncontradicted candidate;
+- otherwise it scores `base + 0.25*(S - min S)`, where `S` is the weighted
+  share of check groups that support it. The same experiment run on each
+  candidate counts as one group.
 
-It counts distinct verifiers, not stamps: tools that agree on a boundary share
-one hypothesis, so a verifier may stamp it again each time another tool joins.
-
-Hypotheses with no `PASS` stamp keep the weighted score their producer earned
-(`confidence * weight`); the ranker does not touch them.
-
-Stamps are stored on the item (`verifications`, keyed by `target_id`), not on the
-hypotheses carried in the update event, so the ranker fetches the item with
-`xbin.get_analysis(...)` rather than reading the event.
-
-Rankers are the only components allowed to set scores or ordering. With this
-plugin running the category card shows a **`Ranker: boundary_ranker`** badge;
-without it the category falls back to the baseline consensus math.
-
-- **Base image:** `python:3.11-slim` (self-contained)
-- **Weight:** `1.0`
+Conditional, payload-scoped, stale, preflight and unlisted receipts move
+nothing. A check that both supports and contradicts the same candidate is
+reported as a conflict and left out. When every candidate is contradicted, the
+order is kept and `rank_basis.item.all_contradicted` says so; nothing is
+called verified. Updates carry the item's binary, context and revision, so a
+late rank is rejected as stale.

@@ -1,0 +1,11 @@
+name     = "target_validator"
+category = "indirect_branch"
+# Verifier for indirect_branch: checks every candidate against the original bytes and
+# attaches receipts; never changes scores.
+weight   = 1.0
+
+[verification]
+profile = "best_effort"
+
+[accepts]
+formats = ["elf"]

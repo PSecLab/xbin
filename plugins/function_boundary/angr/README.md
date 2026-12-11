@@ -6,7 +6,7 @@ plugin translates back to link-time addresses, as the
 [standard](../../../docs/result_formats.md) requires, and skips the stubs angr
 creates for imported functions.
 
-- **Base image:** `python:3.11-slim` (self-contained)
+- **Base image:** `xbin-angr:latest` (built by `plugins/_bases/angr/build.sh`)
 - **Weight:** `0.90`
 - **Competes with:** [`../radare/`](../radare/README.md) and
   [`../binja/`](../binja/README.md); judged by

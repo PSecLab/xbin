@@ -1,15 +1,12 @@
-FROM python:3.11-slim
+# Boundary Ranker -- a thin layer over `xbin-verification:latest` (built by
+# plugins/_bases/verification/build.sh), which carries capstone, unicorn,
+# pyelftools, the SDK's transport dependencies and the shared verification
+# helpers. Here: the xbin SDK and the worker.
+FROM xbin-verification:latest
 WORKDIR /app
-
-RUN pip install --no-cache-dir requests redis grpcio grpcio-tools
-
 COPY pyproject.toml README.md ./
 COPY src ./src
-RUN pip install --no-cache-dir .
-
+RUN pip install --no-cache-dir --no-deps .
 COPY boundary_ranker.py .
-
 ENV XBIN_ORCHESTRATOR=localhost:50051
-ENV PYTHONUNBUFFERED=1
-
 CMD ["python", "boundary_ranker.py"]

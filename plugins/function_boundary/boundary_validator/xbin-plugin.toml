@@ -1,4 +1,11 @@
 name     = "boundary_validator"
 category = "function_boundary"
-# Verifier for function_boundary: attaches stamps, never changes scores.
+# Verifier for function_boundary: checks every candidate against the original bytes and
+# attaches receipts; never changes scores.
 weight   = 1.0
+
+[verification]
+profile = "best_effort"
+
+[accepts]
+formats = ["elf"]

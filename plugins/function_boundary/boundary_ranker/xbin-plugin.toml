@@ -1,4 +1,4 @@
 name     = "boundary_ranker"
 category = "function_boundary"
-# Ranker for function_boundary.
+# Ranker for function_boundary: the producers' scores, moved only by usable receipts (rule 8.1).
 weight   = 1.0
