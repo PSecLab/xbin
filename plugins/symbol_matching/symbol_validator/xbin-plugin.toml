@@ -1,0 +1,11 @@
+name     = "symbol_validator"
+category = "symbol_matching"
+# Verifier for symbol_matching: checks every candidate against the original binary and
+# attaches receipts; never changes scores.
+weight   = 1.0
+
+[verification]
+profile = "best_effort"
+
+[accepts]
+formats = ["elf"]

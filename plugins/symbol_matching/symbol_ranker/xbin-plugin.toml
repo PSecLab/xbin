@@ -1,0 +1,4 @@
+name     = "symbol_ranker"
+category = "symbol_matching"
+# Ranker for symbol_matching: the producers' scores, moved only by usable receipts (rule 8.1).
+weight   = 1.0

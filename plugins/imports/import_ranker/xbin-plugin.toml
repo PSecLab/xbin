@@ -1,0 +1,4 @@
+name     = "import_ranker"
+category = "imports"
+# Ranker for imports: the producers' scores, moved only by usable receipts (rule 8.1).
+weight   = 1.0

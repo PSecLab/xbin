@@ -25,6 +25,8 @@ pytest. There is no analyzer, compiler, decompiler or solver in it.
 | `vreceipt.py` | `receipt()` / `abstain()`, `Budget`, `Clock`, `Unsupported(reason_code)`. |
 | `vrank.py` | The initial ranking rule (`rank()`) and `RuleRanker`, the mixin every ranker plugin uses with its own check allowlist. |
 | `vcheck.py` | `open_binary()` (cached per binary), `Neighbourhood` (competing items of a category) and `LocalTask`, which stands in for `xbin.VerificationTask` in plugin-local tests and offline runs. |
+| `velf.py` | `ElfFacts`: exact ELF metadata the loader reads -- undefined dynamic symbols with version, library, GOT slots and PLT stub; exports from both symbol tables; header, dynamic-section, note and `.comment` facts. |
+| `vnames.py` | `check_name()` and the `NameValidator` mixin shared by the symbol- and signature-matching verifiers (aliases count; a signature mismatch is only conditional). |
 
 Supported today: x86-64 ELF for the interface analysis and the table slices.
 On any other format or ISA these verifiers `ABSTAIN` with `UNSUPPORTED_FORMAT`

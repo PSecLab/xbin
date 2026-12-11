@@ -1,0 +1,4 @@
+name     = "prototype_ranker"
+category = "function_prototype"
+# Ranker for function_prototype: the producers' scores, moved only by usable receipts (rule 8.1).
+weight   = 1.0

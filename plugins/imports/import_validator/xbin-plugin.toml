@@ -1,0 +1,11 @@
+name     = "import_validator"
+category = "imports"
+# Verifier for imports: checks every candidate against the original binary and
+# attaches receipts; never changes scores.
+weight   = 1.0
+
+[verification]
+profile = "best_effort"
+
+[accepts]
+formats = ["elf"]

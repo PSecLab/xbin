@@ -1,0 +1,11 @@
+name     = "call_validator"
+category = "call_graph"
+# Verifier for call_graph: checks every candidate against the original binary and
+# attaches receipts; never changes scores.
+weight   = 1.0
+
+[verification]
+profile = "best_effort"
+
+[accepts]
+formats = ["elf"]

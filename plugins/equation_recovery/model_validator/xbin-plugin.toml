@@ -1,0 +1,15 @@
+name     = "model_validator"
+category = "equation_recovery"
+# Verifier for equation_recovery: checks every candidate against the original binary and
+# attaches receipts; never changes scores.
+weight   = 1.0
+# The Julia runtime BIND installed (juliacall) runs submitted programs unchanged.
+# XBIN_JULIA names an executable directly; otherwise BIND_DEPS is searched.
+env_passthrough = ["XBIN_JULIA"]
+
+[[host_mounts]]
+env       = "BIND_DEPS"          # bind-venv/julia_env holds the Julia install
+read_only = true
+
+[verification]
+profile = "extended"

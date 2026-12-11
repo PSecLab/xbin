@@ -1,0 +1,11 @@
+name     = "signature_validator"
+category = "signature_matching"
+# Verifier for signature_matching: checks every candidate against the original binary and
+# attaches receipts; never changes scores.
+weight   = 1.0
+
+[verification]
+profile = "best_effort"
+
+[accepts]
+formats = ["elf"]

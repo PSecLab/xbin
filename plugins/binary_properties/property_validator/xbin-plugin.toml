@@ -1,0 +1,11 @@
+name     = "property_validator"
+category = "binary_properties"
+# Verifier for binary_properties: checks every candidate against the original binary and
+# attaches receipts; never changes scores.
+weight   = 1.0
+
+[verification]
+profile = "best_effort"
+
+[accepts]
+formats = ["elf"]

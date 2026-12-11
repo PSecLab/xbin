@@ -1,0 +1,11 @@
+name     = "prototype_validator"
+category = "function_prototype"
+# Verifier for function_prototype: checks every candidate against the original binary and
+# attaches receipts; never changes scores.
+weight   = 1.0
+
+[verification]
+profile = "best_effort"
+
+[accepts]
+formats = ["elf"]

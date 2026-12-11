@@ -11,7 +11,7 @@
 FROM python:3.11-slim
 RUN pip install --no-cache-dir "capstone==5.0.*" "unicorn==2.1.*" "pyelftools==0.32" \
         "grpcio>=1.62.0" "protobuf>=6.33.5" "redis==5.0.1" "requests==2.31.0" "pytest>=8"
-COPY vimage.py vdecode.py vreceipt.py vfia.py vexec.py vtable.py vrank.py vcheck.py /opt/xbin_verification/
+COPY vimage.py vdecode.py vreceipt.py vfia.py vexec.py vtable.py vrank.py vcheck.py velf.py vnames.py /opt/xbin_verification/
 ENV PYTHONPATH=/opt/xbin_verification \
     PYTHONUNBUFFERED=1
 RUN python -c "import capstone, unicorn, elftools, vimage, vdecode, vfia, vexec, vtable, vrank; print('capstone', capstone.__version__, 'unicorn', unicorn.__version__)"

@@ -6,7 +6,7 @@ position-independent binaries at `0x400000`; the plugin translates back to
 link-time addresses, as the [standard](../../../docs/result_formats.md) requires,
 and skips the stubs angr creates for imported functions.
 
-- **Base image:** `python:3.11-slim` (self-contained; the orchestrator builds it)
+- **Base image:** `xbin-angr:latest` (built by `plugins/_bases/angr/build.sh`)
 - **Weight:** `0.90`
 - **Competes with:** [`../radare/`](../radare/README.md): both post per-function
   graphs at the same addresses. Where they see the same control flow they share

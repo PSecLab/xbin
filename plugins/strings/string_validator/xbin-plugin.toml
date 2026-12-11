@@ -1,0 +1,11 @@
+name     = "string_validator"
+category = "strings"
+# Verifier for strings: checks every candidate against the original binary and
+# attaches receipts; never changes scores.
+weight   = 1.0
+
+[verification]
+profile = "best_effort"
+
+[accepts]
+formats = ["elf"]

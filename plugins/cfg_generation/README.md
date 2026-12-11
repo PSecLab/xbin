@@ -11,3 +11,6 @@ orchestrator scores the rest against each other.
 |---|---|---|
 | [`angr/`](angr/README.md) | angr | 0.90 |
 | [`radare/`](radare/README.md) | radare2 (r2pipe) | 0.85 |
+
+Verified by [`cfg_validator/`](cfg_validator/README.md) (every direct transfer of the claimed
+blocks must be an edge) and ranked by [`cfg_ranker/`](cfg_ranker/README.md).

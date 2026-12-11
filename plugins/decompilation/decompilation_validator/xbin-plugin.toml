@@ -1,0 +1,10 @@
+name     = "decompilation_validator"
+category = "decompilation"
+# Verifier for decompilation: checks every candidate against the original binary and
+# attaches receipts; never changes scores.
+weight   = 1.0
+# Set to 1 to allow the optional C path (it still needs complete declarations).
+env_passthrough = ["XBIN_DECOMPILATION_COMPILE"]
+
+[verification]
+profile = "best_effort"
