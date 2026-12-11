@@ -11,7 +11,18 @@ plugin produces, when nothing is asked for -- plus, transitively, the
 categories their producers consume. Every producer of those categories that
 accepts the binary is a step; the rest are recorded as skipped, with why.
 Verifiers and rankers of the planned categories are ``reactive`` steps: they
-are started and react to results, they have no run of their own.
+are started and react to results. A verifier or ranker that does not accept
+the binary (``[accepts]``), or whose verification is disabled, is skipped.
+
+**Verifying.** When the producers have finished a round, every live verifier
+is asked to drain its checks for this binary (a ``verify`` RUN). It reports
+how far it got -- ``complete``, ``partial`` (budget exhausted, some checks
+unsupported), ``unavailable`` or ``failed`` -- and the plan records it per
+round. Verification is bounded: a verifier that never reports is ``stopped``
+by the orchestrator's watchdog, and one that is not running is
+``unavailable``. Producer completion and verification completion are kept
+apart (``summary``): a plan completes after its last round has been verified,
+and ``producers_complete`` says when the producers alone were done.
 
 **Ordering.** A producer runs once every producer of each category it consumes
 has finished (done, failed or skipped), so it builds on their final consensus.
@@ -21,7 +32,10 @@ A dependency cycle is broken by releasing the waiting steps together.
 blackboard is examined for items that need work:
 
 * ``conflicted``: the leading claims are within the consensus margin;
-* ``failed_verification``: a verifier stamped the leading claim FAIL;
+* ``failed_verification``: the leading claim has a usable contradiction (a
+  current, claim-scoped FAIL receipt; see ``evidence.contradicts_claim``) --
+  whatever else passed -- or, for identity-free legacy stamps, a FAIL and no
+  PASS. The request carries the failing checks and their witnesses;
 * ``uncorroborated``: one tool made the only claim although other tools of the
   category ran on this binary.
 
@@ -32,14 +46,22 @@ again. Every (step, item, reason) is asked at most once, and there are at most
 ``max_rounds`` rounds, so the loop always ends.
 """
 
+try:
+    from . import evidence
+except ImportError:
+    import evidence
+
 TERMINAL = ("done", "failed", "skipped")
 REASONS = ("conflicted", "failed_verification", "uncorroborated")
+# How a verifier's drain of one round ended.
+VERIFY_OUTCOMES = ("complete", "partial", "unavailable", "failed", "stopped", "event_driven")
 
 
-def spec(name, category, *, is_validator=False, is_ranker=False, consumes=(), accepts=None):
+def spec(name, category, *, is_validator=False, is_ranker=False, consumes=(), accepts=None, verification=None):
     role = "verifier" if is_validator else "ranker" if is_ranker else "producer"
     return {"key": f"{category}/{name}", "name": name, "category": category, "role": role,
-            "consumes": [c for c in consumes if c], "accepts": accepts or {}}
+            "consumes": [c for c in consumes if c], "accepts": accepts or {},
+            "verification": verification or {}}
 
 
 def accepts(spec_, facts):
@@ -96,15 +118,19 @@ def build_plan(binary, requested, specs):
                              else "no installed plugin handles this binary")
     for s in sorted(specs, key=lambda s: s["key"]):
         if s["role"] != "producer" and s["category"] in included:
-            steps[s["key"]] = _step(s, "reactive")
+            ok, why = accepts(s, binary)
+            if ok and (s.get("verification") or {}).get("enabled") is False:
+                ok, why = False, "verification disabled"
+            steps[s["key"]] = _step(s, "reactive" if ok else "skipped", why)
     return {"binary_id": binary.get("id", ""), "facts": {k: binary.get(k) for k in ("format", "arch", "bits", "endian")},
             "requested": requested, "categories": included, "unserved": unserved, "steps": steps,
-            "round": 0, "phase": "analyzing", "asked": []}
+            "round": 0, "phase": "analyzing", "asked": [], "verified_round": None}
 
 
 def add_step(plan, s, state="waiting"):
     """A plugin that joined after planning (e.g. started by hand)."""
-    plan["steps"][s["key"]] = _step(s, state if s["role"] == "producer" else "reactive")
+    plan["steps"][s["key"]] = _step(s, state if s["role"] == "producer" else
+                                     "skipped" if state == "skipped" else "reactive")
     if state != "skipped":
         plan["categories"].setdefault(s["category"], f"joined: {s['key']}")
         plan["unserved"].pop(s["category"], None)
@@ -159,15 +185,21 @@ def needs_work(plan, boards):
             reasons = []
             if state.get("status") == "CONFLICTED":
                 reasons.append("conflicted")
-            verdicts = {v.get("verdict") for v in state.get("verifications") or [] if v.get("target_id") == top.get("id")}
-            if "FAIL" in verdicts and "PASS" not in verdicts:
+            stamps = state.get("verifications") or []
+            failing = evidence.failing_checks(top, stamps)
+            legacy = {v.get("verdict") for v in stamps if v.get("target_id") == top.get("id") and v.get("legacy", True)
+                      and not v.get("receipt")}
+            if failing or ("FAIL" in legacy and "PASS" not in legacy):
                 reasons.append("failed_verification")
             if len(hyps) == 1 and len(producers) == 1 and ran.get(cat, set()) - set(producers):
                 reasons.append("uncorroborated")
             if reasons:
-                out.append({"category": cat, "item_key": key, "reasons": reasons, "producers": producers,
-                            "claims": [{"id": h.get("id"), "score": h.get("score"),
-                                        "producers": h.get("producers") or [h.get("backend")]} for h in hyps[:5]]})
+                w = {"category": cat, "item_key": key, "reasons": reasons, "producers": producers,
+                     "claims": [{"id": h.get("id"), "score": h.get("score"),
+                                 "producers": h.get("producers") or [h.get("backend")]} for h in hyps[:5]]}
+                if failing:
+                    w["failing_checks"] = failing
+                out.append(w)
     return out
 
 
@@ -197,10 +229,71 @@ def assign(plan, work, max_items=1000):
     return out
 
 
+def verifiers(plan):
+    """Keys of the verifier steps that take part (not skipped)."""
+    return sorted(k for k, st in plan["steps"].items() if st["role"] == "verifier" and st["state"] != "skipped")
+
+
+def start_verification(plan, alive):
+    """Begin verifying the current round: ``[step keys to send a verify RUN]``.
+    A verifier that is not running is recorded ``unavailable`` at once."""
+    out = []
+    for key in verifiers(plan):
+        st = plan["steps"][key]
+        if key in alive:
+            st["verify"] = {"round": plan["round"], "state": "dispatched"}
+            out.append(key)
+        else:
+            st["verify"] = {"round": plan["round"], "state": "done", "outcome": "unavailable",
+                            "detail": "verifier not running"}
+    plan["phase"] = "verifying"
+    return out
+
+
+def record_verification(plan, key, outcome, detail=None, coverage=None):
+    st = plan["steps"].get(key)
+    if not st or st["role"] != "verifier":
+        return False
+    v = st.setdefault("verify", {"round": plan["round"]})
+    v.update(state="done", outcome=outcome if outcome in VERIFY_OUTCOMES else "complete",
+             detail=detail or None, coverage=coverage or v.get("coverage"))
+    st.setdefault("verify_history", []).append({"round": v.get("round"), "outcome": v["outcome"]})
+    return True
+
+
+def verification_drained(plan):
+    """Has every participating verifier finished the current round?"""
+    for key in verifiers(plan):
+        v = plan["steps"][key].get("verify") or {}
+        if v.get("round") != plan["round"] or v.get("state") != "done":
+            return False
+    return True
+
+
+def verification_state(plan):
+    """``not_planned`` / ``pending`` / ``running`` / ``drained`` / ``partial``
+    (some verifier stopped, ran out of budget or is unavailable)."""
+    keys = verifiers(plan)
+    if not keys:
+        return "not_planned"
+    vs = [plan["steps"][k].get("verify") or {} for k in keys]
+    if not any(vs):
+        return "pending"
+    if not verification_drained(plan):
+        return "running"
+    if all(v.get("outcome") in ("complete", "event_driven") for v in vs):
+        return "drained"
+    return "partial"
+
+
 def summary(plan):
-    """Counts per step state, and whether the plan is complete."""
+    """Counts per step state, whether the plan is complete, and -- apart from
+    that -- where verification stands."""
     counts = {}
     for st in plan["steps"].values():
         counts[st["state"]] = counts.get(st["state"], 0) + 1
+    outcomes = {k: (plan["steps"][k].get("verify") or {}).get("outcome") for k in verifiers(plan)}
     return {"phase": plan["phase"], "round": plan["round"], "steps": counts,
-            "complete": plan["phase"] == "complete"}
+            "complete": plan["phase"] == "complete",
+            "producers_complete": settled(plan),
+            "verification": {"state": verification_state(plan), "outcomes": outcomes}}

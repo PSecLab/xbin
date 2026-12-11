@@ -125,11 +125,25 @@ def test_strings_properties_and_symbols():
 def test_decompilations_are_renderings():
     assert not st.compared("decompilation") and st.compared("strings") and st.compared("my_new_analysis")
     a = st.check("decompilation", "0x10", {"source": "int f(void)\n{\n  return 1;\n}"})
-    same = st.check("decompilation", "0x10", {"source": "int f(void) {   return 1; }"})
+    again = st.check("decompilation", "0x10", {"source": "int f(void)\n{\n  return 1;\n}", "language": "C"})
     other = st.check("decompilation", "0x10", {"source": "undefined8 FUN_00000010(void) { return 1; }"})
-    assert st.claim("decompilation", a.data) == {"source": "int f(void) { return 1; }"}
-    assert st.hypothesis_id("decompilation", a.data) == st.hypothesis_id("decompilation", same.data)
+    assert st.claim("decompilation", a.data) == {"source": "int f(void)\n{\n  return 1;\n}", "language": "c"}
+    assert st.hypothesis_id("decompilation", a.data) == st.hypothesis_id("decompilation", again.data)
     assert st.hypothesis_id("decompilation", a.data) != st.hypothesis_id("decompilation", other.data)
+    assert st.claim_version("decompilation") == 2 and st.claim_version("strings") == 1
+
+
+def test_decompilation_identity_keeps_literal_and_comment_whitespace():
+    """Whitespace can be meaning: inside a string literal, and the line break
+    that ends a `//` comment. Neither may merge two different sources."""
+    def hid(src):
+        return st.hypothesis_id("decompilation", st.check("decompilation", "0x10", {"source": src}).data)
+    assert hid('return "a  b";') != hid('return "a b";')
+    assert hid("x = 1; // note\ny = 2;") != hid("x = 1; // note y = 2;")
+    # the same text in another language is another rendering
+    c = st.check("decompilation", "0x10", {"source": "f()", "language": "c"}).data
+    jl = st.check("decompilation", "0x10", {"source": "f()", "language": "julia"}).data
+    assert st.hypothesis_id("decompilation", c) != st.hypothesis_id("decompilation", jl)
 
 
 def test_view_puts_functions_and_other_items_apart():

@@ -177,18 +177,34 @@ What the orchestrator would object to in this result: a list of problems, empty 
 #### `xbin.canonical_address(value)`
 The standard spelling of an address (`0x401000`) from an `int` or hex string, or `None`.
 
-#### `xbin.submit_verification(target_id, verdict, confidence=None, evidence=None)`
+#### `on_verify(self, task)` (verifiers)
+The preferred verifier hook. The SDK calls it on a background thread with a
+`xbin.VerificationTask`: one item's hypotheses and every distinct producer
+payload (`task.payloads(hyp)` -> `[(digest, data, producers)]`), the stamps
+already on it, the binary (`task.binary_path`, `task.binary`), and the
+`binary_id` / `context_id` / `revision` frozen when it was scheduled. Submit
+with `task.submit(hypothesis_id, verdict, receipt, payload_digest=None)`.
+Respect `task.time_left()` and `task.check_seconds`. Items are scheduled on
+new candidates and payloads, on `recheck` events (a dependency changed), and
+by the plan's `verify` drain. See [Verification](verification.md).
+
+#### `xbin.submit_verification(target_id, verdict, confidence=None, evidence=None, item_key=None, category=None, binary_id=None, context_id=None, payload_digest=None)`
 Specifically for Verifiers. Attaches an immutable verification stamp to an explicit hypothesis target ID without modifying hypothesis scores.
 - `target_id`: Explicit immutable ID of the hypothesis being verified (alias `"TOP"` is rejected).
 - `verdict`: `"PASS"`, `"FAIL"`, or `"ABSTAIN"`.
 - `confidence`: Optional float confidence level (0.0 to 1.0).
-- `evidence`: Optional explanation or evidence string.
+- `evidence`: a receipt dict (serialized for you) or text; text is legacy evidence and is never counted.
+- `binary_id` / `context_id` default to the event being handled; `payload_digest` names the payload checked.
 
-#### `xbin.update_rank(item_key, target_id, new_score)`
-Specifically for Rankers. Updates the absolute consensus score of a hypothesis.
-- `item_key`: The subject identifier.
-- `target_id`: The unique hash ID of the hypothesis.
-- `new_score`: The new float score.
+#### `xbin.update_rank(item_key, target_id, new_score, *, binary_id=None, context_id=None, expected_revision=None, selected_payload=None, basis=None)`
+Specifically for Rankers. Updates the score of a hypothesis; returns False if rejected.
+- `expected_revision`: the item `revision` the computation read; a newer item rejects it as stale.
+- `selected_payload`: the payload digest the standard view should serve.
+- `basis`: a dict explaining the score (shown as `rank_basis`).
+
+#### `xbin.binary_path(binary_id=None)` / `xbin.analysis_context(binary_id=None)`
+Where a binary's bytes are inside the worker, and its record (format, arch,
+bits, endian, filename, `context_id`).
 
 #### `xbin.get_analysis(category, item_key=None)`
 Fetch current results from the blackboard.

@@ -98,7 +98,15 @@ def test_heartbeat_keeps_registration_fields(clean_redis):
     w = Worker(name='test_validator', category='function_boundary', version='1.0',
                is_validator=True, display_name='Test Validator', description='checks things')
     assert w.register() is True
-    before = json.loads(clean_redis.hget('xbin:worker_health', w.worker_id))
+    # register() starts the worker's own heartbeat thread, whose first beat
+    # ("Online & Ready") goes out at once: wait for it, or it can land after
+    # ours and overwrite the message (the next one is 5 s away).
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        before = json.loads(clean_redis.hget('xbin:worker_health', w.worker_id))
+        if before.get('message') == 'Online & Ready':
+            break
+        time.sleep(0.02)
 
     w._stub.Heartbeat(orchestrator_pb2.HeartbeatRequest(worker_id=w.worker_id, status_message='busy'))
     after = json.loads(clean_redis.hget('xbin:worker_health', w.worker_id))

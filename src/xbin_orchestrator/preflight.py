@@ -51,7 +51,7 @@ PLUGINS_DIR = os.environ.get("XBIN_PLUGINS_DIR") or os.path.join(REPO_ROOT, "plu
 PLUGIN_CHECKS_FILE = "preflight_checks.py"
 
 GRPC_PORT = 50051
-REST_PORT = 8000
+REST_PORT = int(os.getenv("XBIN_REST_PORT", "8000"))
 
 PASS, FAIL, WARN = "PASS", "FAIL", "WARN"
 

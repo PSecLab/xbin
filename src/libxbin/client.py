@@ -24,6 +24,9 @@ from .models import (
     LLMStatus,
     Binary,
     Answer,
+    Check,
+    Verification,
+    VerificationProgress,
     Finding,
     Function,
     FunctionView,
@@ -33,32 +36,58 @@ from .models import (
 )
 
 
+def _check(c: Dict[str, Any]) -> Check:
+    return Check(verifier=c.get("verifier") or "", verdict=c.get("verdict") or "ABSTAIN",
+                 check_id=c.get("check_id"), property=c.get("property"), scope=c.get("scope") or {},
+                 method=c.get("method"), effect=c.get("effect"), summary=c.get("summary") or "",
+                 reason_code=c.get("reason_code"), assumptions=list(c.get("assumptions") or []),
+                 payload=c.get("payload"), witness=bool(c.get("witness")), conditional=bool(c.get("conditional")),
+                 legacy=bool(c.get("legacy")), stale=bool(c.get("stale")), origin=c.get("origin"),
+                 coverage=c.get("coverage") or {})
+
+
+def _verification(v: Optional[Dict[str, Any]]) -> Verification:
+    v = v or {}
+    return Verification(state=v.get("state") or "absent", supported=list(v.get("supported") or []),
+                        contradicted=list(v.get("contradicted") or []), conflicts=list(v.get("conflicts") or []),
+                        payload_failures=list(v.get("payload_failures") or []), counts=dict(v.get("counts") or {}),
+                        checks=[_check(c) for c in v.get("checks") or []])
+
+
+def _progress(v: Optional[Dict[str, Any]]) -> VerificationProgress:
+    v = v or {}
+    return VerificationProgress(state=v.get("state") or "unknown", outcomes=dict(v.get("outcomes") or {}))
+
+
 def _answer(a: Dict[str, Any]) -> Answer:
     return Answer(id=a.get("id", ""), claim=a.get("claim") or {}, score=a.get("score", 0.0),
                   confidence=a.get("confidence", 0.0), producers=a.get("producers") or [],
-                  verified_by=a.get("verified_by") or [], rejected_by=a.get("rejected_by") or [])
+                  verified_by=a.get("verified_by") or [], rejected_by=a.get("rejected_by") or [],
+                  base_score=a.get("base_score"), payload=a.get("payload"),
+                  payload_variants=a.get("payload_variants") or 1,
+                  verification=_verification(a.get("verification")), rank_basis=a.get("rank_basis") or {})
+
+
+def _finding(cat: str, f: Dict[str, Any]) -> Finding:
+    return Finding(category=cat, status=f.get("status") or "", best=_answer(f["best"]),
+                   alternatives=[_answer(a) for a in f.get("alternatives") or []], checks=f.get("checks") or {})
 
 
 def parse_function_view(data: Dict[str, Any]) -> FunctionView:
     """A /api/v1/functions response (or a saved export of one) as dataclasses."""
     functions = []
     for fn in data.get("functions") or []:
-        findings = {
-            cat: Finding(category=cat, status=f.get("status") or "", best=_answer(f["best"]),
-                         alternatives=[_answer(a) for a in f.get("alternatives") or []])
-            for cat, f in (fn.get("findings") or {}).items()
-        }
+        findings = {cat: _finding(cat, f) for cat, f in (fn.get("findings") or {}).items()}
         functions.append(Function(address=fn["address"], findings=findings))
     def item(cat, it):
         f = it.get("finding") or it            # the REST shape, or a libxbin export (asdict)
-        return Item(category=cat, key=it["key"],
-                    finding=Finding(category=cat, status=f.get("status") or "", best=_answer(f["best"]),
-                                    alternatives=[_answer(a) for a in f.get("alternatives") or []]))
+        return Item(category=cat, key=it["key"], finding=_finding(cat, f))
     items = {cat: [item(cat, it) for it in found] for cat, found in (data.get("items") or {}).items()}
     b = data.get("binary")
     return FunctionView(binary=Binary.from_dict(b) if b else None,
                         functions=functions, view_version=data.get("view_version", 1),
-                        format_version=data.get("format_version", 1), items=items)
+                        format_version=data.get("format_version", 1), items=items,
+                        verification=_progress(data.get("verification")))
 
 
 def parse_plan(data: Dict[str, Any]) -> Plan:
@@ -66,11 +95,13 @@ def parse_plan(data: Dict[str, Any]) -> Plan:
     steps = {key: PlanStep(key=key, name=st.get("name", ""), category=st.get("category", ""),
                            role=st.get("role", ""), state=st.get("state", ""), reason=st.get("reason"),
                            detail=st.get("detail"), mode=st.get("mode"), consumes=st.get("consumes") or [],
-                           refines=st.get("refines"))
+                           refines=st.get("refines"), verify=st.get("verify") or {})
              for key, st in (data.get("steps") or {}).items()}
     return Plan(binary_id=data.get("binary_id", ""), phase=data.get("phase", ""), round=data.get("round", 0),
                 categories=data.get("categories") or {}, steps=steps, unserved=data.get("unserved") or {},
-                requested=data.get("requested") or [], facts=data.get("facts") or {})
+                requested=data.get("requested") or [], facts=data.get("facts") or {},
+                producers_complete=bool((data.get("summary") or {}).get("producers_complete")),
+                verification=_progress((data.get("summary") or {}).get("verification")))
 
 
 def _stamp(v: Dict[str, Any], default_target: str = "") -> VerificationStamp:
@@ -153,7 +184,7 @@ class XbinClient:
 
     def __init__(
         self,
-        url: str = "http://localhost:8000",
+        url: str = os.getenv("XBIN_URL", "http://localhost:8000"),
         grpc_target: str = "localhost:50051",
         timeout: float = 10.0,
     ):
@@ -378,6 +409,21 @@ class XbinClient:
                 running = ", ".join(s.key for s in plan.steps.values() if s.state in ("waiting", "dispatched", "running"))
                 raise AnalysisTimeoutError(f"plan for {plan.binary_id[:12]} not complete after {timeout}s "
                                            f"({plan.phase}; still: {running or 'none'})")
+            time.sleep(poll_interval)
+
+    def wait_for_verification(self, binary_id: Optional[str] = None, timeout: float = 3600.0,
+                              poll_interval: float = 2.0) -> Plan:
+        """Block until a binary's verification has finished (drained or
+        partial -- bounded verification always finishes), independently of
+        whether refinement is still going; raises AnalysisTimeoutError."""
+        deadline = time.time() + timeout
+        while True:
+            plan = self.plan(binary_id)
+            if plan.verification.finished and plan.producers_complete:
+                return plan
+            if time.time() >= deadline:
+                raise AnalysisTimeoutError(f"verification of {plan.binary_id[:12]} not finished after {timeout}s "
+                                           f"({plan.verification.state})")
             time.sleep(poll_interval)
 
     def functions(self, binary_id: Optional[str] = None) -> FunctionView:

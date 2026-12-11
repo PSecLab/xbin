@@ -37,29 +37,34 @@ try:
     from plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, collect_display_specs,
                                  manifest_llm, manifest_mounts, manifest_shm_size, read_manifest,
                                  manifest_host_mounts, manifest_env_passthrough,
-                                 manifest_consumes, manifest_accepts)
+                                 manifest_consumes, manifest_accepts,
+                                 manifest_verification, verification_env)
     import binfmt
     import display
     import llm
     import planner
     import standards
+    import evidence
 except ImportError:
     from .plugin_manifest import (DEFAULT_WEIGHT, collect_backend_weights, collect_display_specs,
                                   manifest_llm, manifest_mounts, manifest_shm_size, read_manifest,
                                   manifest_host_mounts, manifest_env_passthrough,
-                                  manifest_consumes, manifest_accepts)
+                                  manifest_consumes, manifest_accepts,
+                                 manifest_verification, verification_env)
     from . import binfmt
     from . import display
     from . import llm
     from . import planner
     from . import standards
+    from . import evidence
 
 # ==========================================
 # CONFIGURATION
 # ==========================================
 REDIS_HOST = os.getenv("REDIS_HOST", "localhost")
 GRPC_PORT = "[::]:50051"
-REST_PORT = 8000
+# REST + dashboard port: XBIN_REST_PORT or --rest-port (workers are told it).
+REST_PORT = int(os.getenv("XBIN_REST_PORT", "8000"))
 # The fleet's shared LLM (see llm.py): one OpenAI-compatible gateway every
 # worker -- and the /summary route -- talks to, configured by XBIN_LLM_*.
 LLM_CONFIG = llm.load_config()
@@ -110,6 +115,9 @@ REFINE_MAX_ITEMS = int(os.getenv("XBIN_REFINE_MAX_ITEMS", "1000"))
 # builds included), or a worker silent this long mid-run, is given up on.
 START_TIMEOUT = float(os.getenv("XBIN_START_TIMEOUT", "3600"))
 WORKER_TIMEOUT = float(os.getenv("XBIN_WORKER_TIMEOUT", "60"))
+# A verifier draining a round that has not reported after this long is
+# recorded as stopped, so verification never holds a plan open forever.
+VERIFY_TIMEOUT = float(os.getenv("XBIN_VERIFY_TIMEOUT", "900"))
 
 # Per-backend consensus weights (multiplied into each result's raw confidence).
 # Deliberately NOT a literal table: each plugin declares its own weight in its
@@ -161,6 +169,95 @@ def _corroborated(support):
         doubt *= 1.0 - max(0.0, min(1.0, float(s or 0)))
     return round(1.0 - doubt, 3)
 
+def _new_item():
+    return {"status": "PENDING", "hypotheses": [], "verifications": [], "revision": 0}
+
+def _migrate_payloads(hyp):
+    """Give a hypothesis stored before payload variants were kept its
+    ``payloads`` / ``producer_payload`` / ``selected_payload``, in place."""
+    if "payloads" in hyp:
+        return hyp
+    first = evidence.payload_digest(hyp.get("data"))
+    producers = hyp.get("producers") or [hyp.get("backend")]
+    payloads = {first: {"data": hyp.get("data"), "producers": []}}
+    pointer = {}
+    for p in producers:
+        data = (hyp.get("evidence") or {}).get(p, hyp.get("data"))
+        d = evidence.payload_digest(data)
+        payloads.setdefault(d, {"data": data, "producers": []})["producers"].append(p)
+        pointer[p] = d
+    hyp.pop("evidence", None)
+    hyp.update(payloads=payloads, producer_payload=pointer, selected_payload=first)
+    hyp.setdefault("base_score", _corroborated(hyp.get("support") or {}) if hyp.get("support") else hyp.get("score", 0))
+    return hyp
+
+def _top_fact(state):
+    """``(hypothesis id, selected payload)`` of an item's leading answer."""
+    hyps = state.get("hypotheses") or []
+    return (hyps[0].get("id"), hyps[0].get("selected_payload")) if hyps else (None, None)
+
+def _record_dependencies(bb_key, stamp):
+    """Index a stamp under each item it essentially depended on, so a change
+    there can mark it stale (section "Dependency freshness" of
+    docs/verification.md). Only facts the check actually consumed are listed."""
+    for dep in (stamp.get("receipt") or {}).get("dependencies") or []:
+        if not isinstance(dep, dict) or not dep.get("essential") or not dep.get("category") or not dep.get("item_key"):
+            continue
+        dep_key = _canonical_item_key(dep["category"], dep["item_key"])
+        r.hset(f"xbin:deps:{dep['category']}:{dep_key}", f"{bb_key}|{stamp['stamp_id']}",
+               json.dumps({"hypothesis_id": dep.get("hypothesis_id"), "payload_digest": dep.get("payload_digest")}))
+
+def _invalidate_dependents(category, item_key, old_fact, new_fact, binary_changed=False):
+    """The leading answer of ``category/item_key`` changed from ``old_fact``:
+    every stamp that essentially relied on the old answer is marked stale (its
+    receipt is kept for audit), and its item gets one re-check request per
+    change. Runs outside the changed item's lock."""
+    index_key = f"xbin:deps:{category}:{item_key}"
+    entries = r.hgetall(index_key)
+    if not entries:
+        return
+    by_item = {}
+    for field, raw in entries.items():
+        bb_key, stamp_id = field.rsplit("|", 1)
+        dep = json.loads(raw)
+        relied = (dep.get("hypothesis_id") in (None, old_fact[0])
+                  and dep.get("payload_digest") in (None, old_fact[1]))
+        still = (dep.get("hypothesis_id") in (None, new_fact[0])
+                 and dep.get("payload_digest") in (None, new_fact[1]))
+        if binary_changed or (relied and not still):
+            by_item.setdefault(bb_key, []).append(stamp_id)
+            r.hdel(index_key, field)
+    for bb_key, stamp_ids in by_item.items():
+        with _item_lock(bb_key):
+            raw = r.get(bb_key)
+            if not raw:
+                continue
+            state = json.loads(raw)
+            marked = []
+            for v in state.get("verifications") or []:
+                if v.get("stamp_id") in stamp_ids and not v.get("stale"):
+                    v["stale"] = True
+                    v["stale_reason"] = f"depended on {category}/{item_key} {old_fact[0]}, now {new_fact[0]}"
+                    marked.append(v["stamp_id"])
+            if not marked:
+                continue
+            state["dep_epoch"] = state.get("dep_epoch", 0) + 1
+            state["revision"] = state.get("revision", 0) + 1
+            r.set(bb_key, json.dumps(state))
+            cat, key = bb_key.split(":", 3)[2:]
+            sys_log(f"Stale checks: {len(marked)} on {cat}/{key} (dependency {category}/{item_key} changed)")
+            r.publish("xbin:events", json.dumps({
+                "type": "BLACKBOARD_UPDATE", "analysis_type": cat, "item_key": key,
+                "top_hypothesis": state["hypotheses"][0] if state.get("hypotheses") else None,
+                "status": state.get("status"), "binary_id": state.get("binary_id", ""),
+                "context_id": state.get("context_id", ""), "revision": state["revision"],
+                "stale_checks": marked, "recheck": True}))
+
+def _after_change(category, item_key, before, after, binary_changed=False):
+    if binary_changed or before != after:
+        threading.Thread(target=_invalidate_dependents, daemon=True,
+                         args=(category, item_key, before, after, binary_changed)).start()
+
 def _consensus_status(hypotheses, category=None):
     """CONFLICTED when the top two hypotheses make different claims and their
     score gap is within MARGIN_THRESHOLD; otherwise RESOLVED. A hypothesis id is
@@ -203,6 +300,10 @@ def _register_binary(path, filename, requested=()):
     binary = {"id": h.hexdigest(), "filename": filename, "size": os.path.getsize(path),
               "uploaded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               **binfmt.identify(path), "requested": list(requested)}
+    # Upload order: a late write about an earlier upload never replaces an
+    # item that now describes a later one.
+    binary["seq"] = int(r.incr("xbin:binary_seq"))
+    binary["context_id"] = evidence.context_id(binary)
     r.hset("xbin:binaries", binary["id"], json.dumps(binary))
     r.set("xbin:current_binary", binary["id"])
     return binary
@@ -242,7 +343,7 @@ def _alive_workers():
 def _plugin_spec(p):
     return planner.spec(p["name"], p["category"], is_validator=p.get("is_validator", False),
                         is_ranker=p.get("is_ranker", False), consumes=p.get("consumes") or [],
-                        accepts=p.get("accepts") or {})
+                        accepts=p.get("accepts") or {}, verification=p.get("verification") or {})
 
 def _boards(binary_id, categories):
     """This binary's items in ``categories``: {category: {item_key: state}}."""
@@ -264,8 +365,18 @@ def _run_event(binary, plan, key, mode, items=None):
     st.update(state="dispatched", mode=mode, since=time.time())
     return {"type": "RUN", "target": key, "mode": mode, "round": plan["round"],
             "binary_id": binary["id"], "filename": binary["filename"],
-            "path": f"/app/uploads/{binary['filename']}",
+            "path": f"/app/uploads/{binary['filename']}", "context_id": binary.get("context_id", ""),
             "requested": sorted(plan["categories"]), "items": items or []}
+
+def _verify_event(binary, plan, key):
+    """A RUN asking a verifier to drain its checks for this binary. Unlike a
+    producer's run it leaves the step reactive: only its verify record moves."""
+    st = plan["steps"][key]
+    st.setdefault("verify", {})["since"] = time.time()
+    return {"type": "RUN", "target": key, "mode": "verify", "round": plan["round"],
+            "binary_id": binary["id"], "filename": binary["filename"],
+            "path": f"/app/uploads/{binary['filename']}", "context_id": binary.get("context_id", ""),
+            "requested": sorted(plan["categories"]), "items": []}
 
 def _advance(binary_id):
     """Dispatch whatever can run now; when every producer has finished, start
@@ -279,7 +390,18 @@ def _advance(binary_id):
         for key in planner.runnable(plan):
             if key in alive:
                 events.append(_run_event(binary, plan, key, "analyze"))
-        if planner.settled(plan):
+        if planner.settled(plan) and plan.get("verified_round") != plan["round"]:
+            # Verify this round before deciding what needs work: a
+            # contradiction found now is a reason to refine.
+            if plan["phase"] != "verifying":
+                for key in planner.start_verification(plan, alive):
+                    events.append(_verify_event(binary, plan, key))
+                if events:
+                    sys_log(f"Plan {binary_id[:12]}: verifying round {plan['round']}: "
+                            + ", ".join(e["target"] for e in events if e.get("mode") == "verify"))
+            if planner.verification_drained(plan):
+                plan["verified_round"] = plan["round"]
+        if planner.settled(plan) and plan.get("verified_round") == plan["round"]:
             assignments = {}
             if plan["round"] < REFINE_ROUNDS:
                 # Renderings (not compared) have nothing for another tool to confirm.
@@ -362,6 +484,11 @@ def _worker_joined(category, name, is_validator=False, is_ranker=False):
                 if st["state"] in ("dispatched", "running") or (
                         st["state"] == "skipped" and str(st.get("reason", "")).startswith("not running")):
                     st.update(state="waiting", reason=None, since=time.time())
+            elif st["state"] == "skipped":
+                pass
+            elif st["role"] == "verifier" and plan["phase"] == "verifying":
+                st["verify"] = {"round": plan["round"], "state": "dispatched"}
+                events.append(_verify_event(binary, plan, key))
             elif any(_boards(binary_id, [category]).values()):
                 events.append(_run_event(binary, plan, key, "review"))
                 st["state"] = "reactive"
@@ -387,6 +514,15 @@ def _give_up(key, reason, states=("waiting", "dispatched", "running")):
             sys_log(f"Plan {binary_id[:12]}: {key} {reason}")
             _advance(binary_id)
 
+def _verification_ended(binary_id, key, outcome, why):
+    with _plan_lock(binary_id):
+        plan = _load_plan(binary_id)
+        if not plan or not planner.record_verification(plan, key, outcome, why):
+            return
+        _save_plan(plan)
+    sys_log(f"Plan {binary_id[:12]}: verification by {key} {outcome} ({why})")
+    _advance(binary_id)
+
 def _plan_watchdog():
     """Give up on planned plugins that never came up and on workers that went
     silent mid-run, so the plans waiting on them can finish."""
@@ -399,6 +535,15 @@ def _plan_watchdog():
                 if not plan or plan["phase"] == "complete":
                     continue
                 for key, st in plan["steps"].items():
+                    v = st.get("verify") or {}
+                    if st["role"] == "verifier" and v.get("state") in ("dispatched", "running") \
+                            and v.get("round") == plan["round"]:
+                        quiet = now - v.get("since", now)
+                        if key not in alive and quiet > 15:
+                            _verification_ended(binary_id, key, "unavailable", "verifier stopped running")
+                        elif quiet > VERIFY_TIMEOUT:
+                            _verification_ended(binary_id, key, "stopped", f"no report in {int(quiet)}s")
+                        continue
                     idle = now - st.get("since", now)
                     if key in alive:
                         # Alive but never took the work (busy with another
@@ -823,7 +968,8 @@ def _get_plugin_info(root, name, category, docker_data, health_data, now):
             "last_beat": last_beat, "error": saved.get("error"), "is_validator": is_validator,
             "is_ranker": is_ranker, "display_name": display_name or name, "description": description,
             "weight": weight, "tiers": [str(t) for t in manifest.get("tiers", []) or []],
-            "consumes": manifest_consumes(manifest), "accepts": manifest_accepts(manifest)}
+            "consumes": manifest_consumes(manifest), "accepts": manifest_accepts(manifest),
+            "verification": manifest_verification(manifest, name)}
 
 def _plugin_matches(root, name, category):
     static_cat, static_name = get_static_plugin_info(root)
@@ -939,7 +1085,10 @@ def bg_start_plugin(name: str, category: str):
             if os.environ.get(_var) is not None:
                 run_cmd += ["-e", f"{_var}={os.environ[_var]}"]
         run_cmd += ["-e", "XBIN_ORCHESTRATOR=localhost:50051", "-e", "REDIS_HOST=localhost",
-                    "-e", "PYTHONUNBUFFERED=1"]
+                    "-e", f"XBIN_REST_PORT={REST_PORT}", "-e", "PYTHONUNBUFFERED=1"]
+        # What a verifier may spend ([verification] + operator overrides).
+        for var, value in verification_env(manifest_verification(manifest, name)).items():
+            run_cmd += ["-e", f"{var}={value}"]
         # Every worker can reach the shared LLM gateway; a plugin that declares
         # [llm] env also gets it under the variable names its tool reads.
         for var, value in llm.worker_env(LLM_CONFIG, name, llm_decl, REST_PORT).items():
@@ -1063,7 +1212,8 @@ def get_functions(binary_id: str = ""):
             if raw:
                 board[key.split(":", 3)[3]] = json.loads(raw)
         boards[cat] = board
-    return standards.function_view(boards, binary)
+    plan = _load_plan(binary_id)
+    return standards.function_view(boards, binary, planner.summary(plan)["verification"] if plan else None)
 
 @app.get("/api/v1/standards")
 def get_standards():
@@ -1724,7 +1874,20 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
             if not st:
                 return orchestrator_pb2.WorkReportResponse(accepted=False)
             st["since"] = time.time()
-            if state == "running":
+            if mode == "verify":
+                v = st.setdefault("verify", {"round": plan["round"]})
+                v["since"] = time.time()
+                if state == "running":
+                    v["state"] = "running"
+                else:
+                    outcome = request.outcome or ("event_driven" if request.detail == "unsupported"
+                                                  else "failed" if state == "failed" else "complete")
+                    try:
+                        coverage = json.loads(request.coverage) if request.coverage else None
+                    except ValueError:
+                        coverage = None
+                    planner.record_verification(plan, key, outcome, request.detail, coverage)
+            elif state == "running":
                 st["state"] = "running" if st["role"] == "producer" else st["state"]
             elif mode == "analyze":
                 st.update(state="done" if state == "done" else "failed", detail=request.detail or None)
@@ -1734,7 +1897,8 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
                     st.update(refines=False, refine_detail=request.detail or None)
             _save_plan(plan)
         if state != "running":
-            sys_log(f"Work {state}: {key} {mode}" + (f" ({request.detail})" if request.detail else ""))
+            sys_log(f"Work {state}: {key} {mode}" + (f" [{request.outcome}]" if request.outcome else "")
+                    + (f" ({request.detail})" if request.detail else ""))
             threading.Thread(target=_advance, args=(binary_id,), daemon=True).start()
         return orchestrator_pb2.WorkReportResponse(accepted=True)
 
@@ -1780,57 +1944,102 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
             sys_log(f"Result breaks format (accepted, XBIN_SCHEMA_MODE=warn): {problem}")
         bb_key = f"xbin:bb:{cat}:{item_key}"
         hyp_id = standards.hypothesis_id(cat, data, item_key)
+        digest = evidence.payload_digest(data)
         # Which binary this is about: the SDK sends the id of the binary its
         # worker is handling; otherwise assume the current upload.
         binary_id = getattr(request, "binary_id", "") or r.get("xbin:current_binary") or ""
+        binary = _binary(binary_id) or {}
+        claim_version = standards.claim_version(cat)
 
         with _item_lock(bb_key):
-            state = json.loads(r.get(bb_key)) if r.exists(bb_key) else {"status": "PENDING", "hypotheses": [], "verifications": []}
-            if "verifications" not in state:
-                state["verifications"] = []
+            state = json.loads(r.get(bb_key)) if r.exists(bb_key) else _new_item()
+            state.setdefault("verifications", [])
+            before, binary_changed = _top_fact(state), False
             # The board holds one binary's answer per item: a result about a
-            # different binary supersedes the old item instead of competing
-            # with claims about other code.
+            # later upload supersedes the old item instead of competing with
+            # claims about other code. A late result about an *earlier* upload
+            # is stale and must not undo that.
             if binary_id and state.get("binary_id") and state["binary_id"] != binary_id:
+                held = _binary(state["binary_id"]) or {}
+                if held.get("seq", 0) > binary.get("seq", 0):
+                    sys_log(f"Rejected stale result: {request.backend_name} -> {cat}/{item_key} is about "
+                            f"{binary_id[:12]}, item now describes {state['binary_id'][:12]}")
+                    return orchestrator_pb2.PostResultResponse(
+                        accepted=False, current_status="STALE",
+                        error_message=f"stale: {cat}/{item_key} now describes a later binary")
                 sys_log(f"{cat}/{item_key}: results for binary {state['binary_id'][:12]} superseded by {binary_id[:12]}")
-                state = {"status": "PENDING", "hypotheses": [], "verifications": []}
+                state, binary_changed = _new_item(), True
+            # Hypothesis identity changed with the standard (e.g. a claim that
+            # used to normalize away a distinction): old ids and the stamps on
+            # them no longer mean what they meant. Start the item over.
+            if state.get("hypotheses") and state.get("claim_version", 1) != claim_version:
+                sys_log(f"{cat}/{item_key}: claim identity changed (v{state.get('claim_version', 1)} -> "
+                        f"v{claim_version}); earlier hypotheses and stamps dropped")
+                state = _new_item()
+            state["claim_version"] = claim_version
             if binary_id:
                 state["binary_id"] = binary_id
+                state["context_id"] = binary.get("context_id") or state.get("context_id") or ""
 
             # Deduplication: Check if this data already exists as a hypothesis
             existing = next((h for h in state["hypotheses"] if h.get("id") == hyp_id), None)
             contribution = round(request.confidence * weight, 3)
+            payload_changed = False
             if existing:
                 # Same claim from another tool: corroboration. Each producer's
-                # weighted confidence is kept (`support`), and its own payload
-                # when it differs (`evidence`: e.g. its own programs), and the
-                # score combines them -- unless a ranker has set it.
+                # weighted confidence is kept (`support`); each distinct
+                # payload is kept under its digest (`payloads`) with a pointer
+                # from each producer to its latest (`producer_payload`), so a
+                # check of one producer's types or programs never stands for
+                # another's. The score combines the support -- unless a ranker
+                # has set it; `base_score` always holds the producers' own.
+                _migrate_payloads(existing)
                 producers = existing.setdefault("producers", [])
                 support = existing.setdefault("support", {existing.get("backend"): existing.get("score", 0)})
                 support[request.backend_name] = max(support.get(request.backend_name) or 0, contribution)
-                if request.backend_name not in producers:
+                joined = request.backend_name not in producers
+                if joined:
                     producers.append(request.backend_name)
-                    if data != existing.get("data"):
-                        existing.setdefault("evidence", {})[request.backend_name] = data
                     sys_log(f"Corroborated: {request.backend_name} agrees on {cat}/{item_key} ({', '.join(producers)})")
+                previous = existing["producer_payload"].get(request.backend_name)
+                payload_changed = previous != digest
+                if payload_changed:
+                    entry = existing["payloads"].setdefault(digest, {"data": data, "producers": []})
+                    if request.backend_name not in entry["producers"]:
+                        entry["producers"].append(request.backend_name)
+                    if previous and previous in existing["payloads"]:
+                        old = existing["payloads"][previous]
+                        old["producers"] = [p for p in old["producers"] if p != request.backend_name]
+                        old.setdefault("superseded_by", {})[request.backend_name] = digest
+                        sys_log(f"{request.backend_name} revised its payload for {cat}/{item_key} ({previous[:8]} -> {digest[:8]})")
+                    existing["producer_payload"][request.backend_name] = digest
+                existing["base_score"] = _corroborated(support)
                 if not existing.get("ranked"):
-                    existing["score"] = _corroborated(support)
+                    existing["score"] = existing["base_score"]
+                if joined or payload_changed:
+                    state["revision"] = state.get("revision", 0) + 1
                 new_hyp = existing
             else:
+                payload_changed = True
                 new_hyp = {
                     "id": hyp_id,
                     "data": data,
                     "score": contribution,
+                    "base_score": contribution,
                     "raw_conf": round(request.confidence, 3),
                     "backend": request.backend_name,
                     "producers": [request.backend_name],
                     "support": {request.backend_name: contribution},
+                    "payloads": {digest: {"data": data, "producers": [request.backend_name]}},
+                    "producer_payload": {request.backend_name: digest},
+                    "selected_payload": digest,
                 }
                 if schema_errors:
                     new_hyp["schema_errors"] = schema_errors
                 if checked.warnings:
                     new_hyp["schema_warnings"] = checked.warnings
                 state["hypotheses"].append(new_hyp)
+                state["revision"] = state.get("revision", 0) + 1
                 log_entry = f"[{timestamp}] {request.backend_name} -> {item_key} (New Hypothesis)"
                 r.lpush(audit_key, log_entry); r.ltrim(audit_key, 0, 4999)
                 sys_log(f"Result: {request.backend_name} -> {cat}/{item_key} = {_result_preview(data)} (conf {round(request.confidence, 3)})")
@@ -1850,7 +2059,13 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
                 "top_hypothesis": state["hypotheses"][0],
                 "status": status,
                 "binary_id": state.get("binary_id", ""),
+                "context_id": state.get("context_id", ""),
+                "revision": state.get("revision", 0),
+                "payload_digest": digest,
+                "payload_changed": payload_changed,
+                "producer": request.backend_name,
             }))
+        _after_change(cat, item_key, before, _top_fact(state), binary_changed)
         return orchestrator_pb2.PostResultResponse(accepted=True, current_status=status)
 
     def SubmitVerification(self, request, context):
@@ -1859,92 +2074,170 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
         bb_key = f"xbin:bb:{cat}:{item_key}"
         timestamp_str = time.strftime("%H:%M:%S")
         audit_key = f"xbin:bb_logs:{cat}"
+        Resp = orchestrator_pb2.SubmitVerificationResponse
 
         target_id = (request.target_id or "").strip()
         if not target_id or target_id.upper() == "TOP":
-            return orchestrator_pb2.SubmitVerificationResponse(
-                accepted=False,
-                error_message="Explicit target_id required; aliases like 'TOP' are not permitted."
-            )
+            return Resp(accepted=False,
+                        error_message="Explicit target_id required; aliases like 'TOP' are not permitted.")
 
         verdict = (request.verdict or "").strip().upper()
-        if verdict not in ["PASS", "FAIL", "ABSTAIN"]:
-            return orchestrator_pb2.SubmitVerificationResponse(
-                accepted=False,
-                error_message=f"Invalid verdict '{request.verdict}'. Must be PASS, FAIL, or ABSTAIN."
-            )
+        if verdict not in evidence.VERDICTS:
+            return Resp(accepted=False,
+                        error_message=f"Invalid verdict '{request.verdict}'. Must be PASS, FAIL, or ABSTAIN.")
+
+        receipt, problems = evidence.parse_receipt(request.evidence)
+        if problems:
+            return Resp(accepted=False, error_message="malformed receipt: " + "; ".join(problems))
+        binary_id = (request.binary_id or "").strip()
+        context_id = (request.context_id or "").strip()
+        payload = (request.payload_digest or "").strip()
 
         with _item_lock(bb_key):
             if not r.exists(bb_key):
-                return orchestrator_pb2.SubmitVerificationResponse(
-                    accepted=False,
-                    error_message=f"Item '{item_key}' not found on blackboard."
-                )
+                return Resp(accepted=False, error_message=f"Item '{item_key}' not found on blackboard.")
 
             state = json.loads(r.get(bb_key))
             target_hyp = next((h for h in state.get("hypotheses", []) if h.get("id") == target_id), None)
             if not target_hyp:
-                return orchestrator_pb2.SubmitVerificationResponse(
-                    accepted=False,
-                    error_message=f"Target hypothesis ID '{target_id}' not found."
-                )
+                return Resp(accepted=False, error_message=f"Target hypothesis ID '{target_id}' not found.")
+            _migrate_payloads(target_hyp)
+
+            # A check is bound to what it was created for. If the item now
+            # describes another binary or interpretation, or the payload it
+            # checked is not on this hypothesis, the result is stale: say so
+            # instead of attaching it to something it never examined.
+            stale = None
+            if binary_id and state.get("binary_id") and state["binary_id"] != binary_id:
+                stale = f"item now describes binary {state['binary_id'][:12]}, check was for {binary_id[:12]}"
+            elif context_id and state.get("context_id") and state["context_id"] != context_id:
+                stale = "item's analysis context changed since the check was created"
+            elif payload and payload not in target_hyp.get("payloads", {}):
+                stale = f"payload {payload[:12]} is not one of hypothesis {target_id}'s payloads"
+            if stale:
+                sys_log(f"Rejected stale stamp: {request.backend_name} -> {cat}/{item_key} {target_id}: {stale}")
+                return Resp(accepted=False, stale=True, error_message=f"stale: {stale}")
+            if receipt:
+                bad = evidence.subject_problems(receipt, category=cat, item_key=item_key,
+                                                hypothesis_id=target_id, binary_id=binary_id or state.get("binary_id"))
+                if bad:
+                    return Resp(accepted=False, error_message="; ".join(bad))
+
+            legacy = not (binary_id and receipt)
+            check_key = None if legacy else evidence.check_identity(
+                binary_id=binary_id, context_id=context_id or state.get("context_id", ""), category=cat,
+                item_key=item_key, hypothesis_id=target_id, payload_digest=payload, receipt=receipt,
+                verifier=request.backend_name)
+            verifications = state.setdefault("verifications", [])
+            earlier = next((v for v in verifications if check_key and v.get("check_key") == check_key
+                            and not v.get("inconsistent_with")), None)
+            if earlier and earlier.get("verdict") == verdict:
+                # Same check, same answer: an echo, not a new vote.
+                return Resp(accepted=True, duplicate=True)
 
             conf_val = round(float(request.confidence), 3) if request.HasField("confidence") else None
-            stamp_id = f"stamp_{uuid.uuid4().hex[:12]}"
-            iso_timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
             stamp = {
-                "stamp_id": stamp_id,
+                "stamp_id": f"stamp_{uuid.uuid4().hex[:12]}",
                 "target_id": target_id,
                 "verifier_name": request.backend_name,
                 "verifier_version": request.verifier_version or "1.0",
                 "verdict": verdict,
                 "confidence": conf_val,
                 "evidence": request.evidence if request.evidence else None,
-                "timestamp": iso_timestamp
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "binary_id": binary_id or None,
+                "context_id": context_id or (state.get("context_id") if binary_id else None),
+                "payload_digest": payload or None,
+                "check_key": check_key,
+                "legacy": legacy,
+                "item_revision": state.get("revision", 0),
             }
-
-            verifications = state.setdefault("verifications", [])
+            if receipt:
+                stamp["receipt"] = receipt
+            if earlier:
+                # The same check came back with a different answer: keep both,
+                # flag the verifier's inconsistency, count neither.
+                earlier["inconsistent"] = True
+                stamp["inconsistent"] = True
+                stamp["inconsistent_with"] = earlier["stamp_id"]
+                sys_log(f"Inconsistent verifier: {request.backend_name} gave {earlier['verdict']} then {verdict} "
+                        f"for the same check on {cat}/{item_key} {target_id}")
             verifications.append(stamp)
-
-            # Save state without mutating hypothesis scores or re-ordering hypotheses
+            if receipt:
+                _record_dependencies(bb_key, stamp)
+            state["revision"] = state.get("revision", 0) + 1
+            # Scores and order are the rankers' business: a stamp changes neither.
             r.set(bb_key, json.dumps(state))
 
-            log_entry = f"[{timestamp_str}] {request.backend_name} STAMPED {item_key} ({target_id}: {verdict})"
-            r.lpush(audit_key, log_entry); r.ltrim(audit_key, 0, 4999)
-            sys_log(f"Verification Stamp: {request.backend_name} v{request.verifier_version or '1.0'} -> {cat}/{item_key} target {target_id} = {verdict}")
+            what = f"{receipt['check_id']}: {receipt['property']}" if receipt else "legacy"
+            r.lpush(audit_key, f"[{timestamp_str}] {request.backend_name} STAMPED {item_key} ({target_id}: {verdict}, {what})")
+            r.ltrim(audit_key, 0, 4999)
+            sys_log(f"Verification Stamp: {request.backend_name} v{request.verifier_version or '1.0'} -> "
+                    f"{cat}/{item_key} target {target_id} = {verdict} ({what})")
 
             r.publish("xbin:events", json.dumps({
                 "type": "BLACKBOARD_UPDATE",
                 "analysis_type": cat,
                 "item_key": item_key,
-                "verification_stamp": stamp,
+                "verification_stamp": {k: v for k, v in stamp.items() if k != "evidence"},
                 "top_hypothesis": state["hypotheses"][0] if state.get("hypotheses") else None,
                 "status": state.get("status", "RESOLVED"),
                 "is_verification": True,
                 "binary_id": state.get("binary_id", ""),
+                "context_id": state.get("context_id", ""),
+                "revision": state["revision"],
             }))
 
-        return orchestrator_pb2.SubmitVerificationResponse(accepted=True, error_message="")
+        return Resp(accepted=True, error_message="")
 
     def UpdateRank(self, request, context):
         cat = request.analysis_type.strip()
         item_key = _canonical_item_key(cat, request.item_key)
         bb_key = f"xbin:bb:{cat}:{item_key}"
+        Resp = orchestrator_pb2.UpdateRankResponse
         with _item_lock(bb_key):
             if not r.exists(bb_key):
-                return orchestrator_pb2.UpdateRankResponse(accepted=False)
+                return Resp(accepted=False, error_message=f"Item '{item_key}' not found on blackboard.")
 
             state = json.loads(r.get(bb_key))
             target_hyp = next((h for h in state["hypotheses"] if h.get("id") == request.target_hypothesis_id), None)
-
             if not target_hyp:
-                return orchestrator_pb2.UpdateRankResponse(accepted=False)
+                return Resp(accepted=False, error_message=f"Target hypothesis ID '{request.target_hypothesis_id}' not found.")
+            _migrate_payloads(target_hyp)
 
+            # A rank is computed from one revision of one binary's item. If the
+            # item has moved on, the computation is stale; the ranker sees the
+            # newer revision's event and computes again.
+            stale = None
+            if request.binary_id and state.get("binary_id") and state["binary_id"] != request.binary_id:
+                stale = f"item now describes binary {state['binary_id'][:12]}"
+            elif request.context_id and state.get("context_id") and state["context_id"] != request.context_id:
+                stale = "item's analysis context changed"
+            elif request.HasField("expected_revision") and request.expected_revision != state.get("revision", 0):
+                stale = f"ranked revision {request.expected_revision}, item is at {state.get('revision', 0)}"
+            elif request.selected_payload and request.selected_payload not in target_hyp.get("payloads", {}):
+                stale = f"payload {request.selected_payload[:12]} is not on hypothesis {target_hyp['id']}"
+            if stale:
+                sys_log(f"Rejected stale rank: {request.backend_name} -> {cat}/{item_key}: {stale}")
+                return Resp(accepted=False, stale=True, error_message=f"stale: {stale}")
+
+            before = _top_fact(state)
             target_hyp["score"] = round(request.new_score, 3)
             target_hyp["ranked"] = request.backend_name   # corroboration no longer rescores it
+            if request.selected_payload and request.selected_payload != target_hyp.get("selected_payload"):
+                target_hyp["selected_payload"] = request.selected_payload
+                target_hyp["data"] = target_hyp["payloads"][request.selected_payload]["data"]
+                sys_log(f"Payload selected [{cat}]: {item_key}/{target_hyp['id']} serves {request.selected_payload[:12]} via {request.backend_name}")
+            if request.basis:
+                try:
+                    target_hyp["rank_basis"] = json.loads(request.basis)
+                except ValueError:
+                    target_hyp["rank_basis"] = {"note": request.basis}
             state["hypotheses"] = sorted(state["hypotheses"], key=lambda x: x["score"], reverse=True)
             status = _consensus_status(state["hypotheses"], cat)
             state["status"] = status
+            # A rank does not bump the revision: a ranker setting several
+            # scores from one reading stays valid until the content changes.
             r.set(bb_key, json.dumps(state))
 
             sys_log(f"Rank Update [{cat}]: {item_key} via {request.backend_name}")
@@ -1957,8 +2250,11 @@ class XbinOrchestratorServicer(orchestrator_pb2_grpc.OrchestratorServiceServicer
                 "status": status,
                 "is_rank_update": True,
                 "binary_id": state.get("binary_id", ""),
+                "context_id": state.get("context_id", ""),
+                "revision": state.get("revision", 0),
             }))
-        return orchestrator_pb2.UpdateRankResponse(accepted=True)
+        _after_change(cat, item_key, before, _top_fact(state))
+        return Resp(accepted=True)
 
 def is_port_in_use(port):
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
@@ -1969,8 +2265,13 @@ def main():
     parser.add_argument("--no-browser", action="store_true", help="Do not automatically open the dashboard in a browser.")
     parser.add_argument("--plugin-dir", action="append", default=[], help="Path to an external directory containing custom plugins (can be used multiple times).")
     parser.add_argument("--plugin", action="append", default=[], help="Path to an individual plugin file (.py) or directory (containing a Dockerfile).")
+    parser.add_argument("--rest-port", type=int, default=None, help="REST API and dashboard port (default: $XBIN_REST_PORT or 8000).")
     argcomplete.autocomplete(parser)
     args = parser.parse_args()
+    global REST_PORT
+    if args.rest_port:
+        REST_PORT = args.rest_port
+        os.environ["XBIN_REST_PORT"] = str(REST_PORT)   # for anything that reads it later
     
     global PLUGIN_DIRS, EXPLICIT_PLUGINS
     for pd in args.plugin_dir:

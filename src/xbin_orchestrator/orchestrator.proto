@@ -57,11 +57,21 @@ message SubmitVerificationRequest {
   string evidence = 6;
   string backend_name = 7;
   string verifier_version = 8;
+  // Identity of what was checked, captured when the check was created (not
+  // looked up when it finishes). A stamp whose binary or analysis context no
+  // longer matches the item, or whose payload is not one of the hypothesis's
+  // payloads, is rejected as stale. Empty means a legacy, identity-free stamp:
+  // kept for reading, never counted as current evidence.
+  string binary_id = 9;
+  string context_id = 10;
+  string payload_digest = 11;   // the exact producer payload checked, when the check depends on it
 }
 
 message SubmitVerificationResponse {
   bool accepted = 1;
   string error_message = 2;
+  bool duplicate = 3;   // the same check (same identity, same verdict) was already recorded
+  bool stale = 4;       // rejected because the item moved on (other binary, context or payload)
 }
 
 message UpdateRankRequest {
@@ -70,10 +80,20 @@ message UpdateRankRequest {
   string target_hypothesis_id = 3;
   float new_score = 4;
   string backend_name = 5;
+  // Guards: the binary/context the ranker computed for, and the item revision
+  // it read. A rank computed on an older revision, or for an item that now
+  // describes another binary, is rejected instead of overwriting newer state.
+  string binary_id = 6;
+  string context_id = 7;
+  optional int64 expected_revision = 8;
+  string selected_payload = 9;   // payload digest the standard view should serve for this hypothesis
+  string basis = 10;             // JSON: why (receipts used, contradiction, support) -- shown to consumers
 }
 
 message UpdateRankResponse {
   bool accepted = 1;
+  string error_message = 2;
+  bool stale = 3;
 }
 
 
@@ -84,8 +104,12 @@ message WorkReport {
   string analysis_type = 3;
   string binary_id = 4;
   string state = 5;   // "running", "done", "failed"
-  string mode = 6;    // "analyze", "refine" or "review", as in the RUN event
+  string mode = 6;    // "analyze", "refine", "review" or "verify", as in the RUN event
   string detail = 7;  // why it failed, or "unsupported" for a mode it has no handler for
+  // For mode "verify": how far verification got -- "complete", "partial"
+  // (budget exhausted or some checks unsupported), "unavailable" or "failed".
+  string outcome = 8;
+  string coverage = 9;  // JSON counts: checked, skipped, unsupported, deferred
 }
 
 message WorkReportResponse {

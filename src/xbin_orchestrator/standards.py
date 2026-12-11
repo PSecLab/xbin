@@ -40,10 +40,26 @@ A category not listed here has no standard: anything goes, and the whole
 payload is the claim.
 """
 import hashlib
+
+try:
+    from . import evidence as _evidence
+except ImportError:          # imported as a top-level module (orchestrator / SDK path setups)
+    import evidence as _evidence
 import json
 import re
 
 FORMAT_VERSION = 1
+
+# A category's claim identity version. Bumped when the claim (and so the
+# hypothesis id) of existing results changes meaning; the board then drops an
+# item's old hypotheses and the stamps on them rather than mixing identities.
+# decompilation v2: exact source text plus language (v1 collapsed whitespace,
+# merging e.g. `"a  b"` with `"a b"`).
+CLAIM_VERSIONS = {"decompilation": 2}
+
+
+def claim_version(category):
+    return CLAIM_VERSIONS.get(category, 1)
 
 ITEM_KINDS = {
     "function": "function entry address: lowercase 0x-hex, no zero padding",
@@ -581,8 +597,11 @@ CATEGORIES = {c.name: c for c in [
         {"source": Field(_text, "string", "The decompiled function.", required=True),
          "language": Field(_text, "string", "Language of `source`; `c` when not given."),
          "explanation": _explanation()},
-        lambda data: {"source": " ".join(str(data.get("source", "")).split())},
-        "not compared: each tool's text is an alternative rendering, never a conflict",
+        lambda data: {"source": str(data.get("source", "")),
+                      "language": str(data.get("language") or "c").strip().lower()},
+        "not compared: each tool's text is an alternative rendering, never a conflict; identity "
+        "is the exact text and its language (whitespace inside a literal or a comment's line "
+        "breaks can change meaning, so none is normalized away)",
         compared=False),
     Category(
         "function_capabilities", "What behaviour does this function implement?",
@@ -786,15 +805,27 @@ def _standard_fields(category, data):
 
 def _answer(category, hyp, stamps):
     on_it = [s for s in stamps if s.get("target_id") == hyp.get("id")]
-    return {
+    payloads = hyp.get("payloads") or {}
+    out = {
         "id": hyp.get("id"),
         "claim": _standard_fields(category, hyp.get("data")),
         "score": hyp.get("score", 0.0),
+        "base_score": hyp.get("base_score", hyp.get("score", 0.0)),
         "confidence": hyp.get("raw_conf", 0.0),
         "producers": hyp.get("producers") or [hyp.get("backend")],
+        # The exact payload this answer serves (its standard fields are
+        # `claim`), and how many distinct payloads share the claim.
+        "payload": hyp.get("selected_payload"),
+        "payload_variants": max(1, len(payloads)),
+        # Kept for compatibility: who stamped PASS / FAIL at all. These are
+        # "checks passed / failed", not "verified": see `verification`.
         "verified_by": sorted({s.get("verifier_name") for s in on_it if s.get("verdict") == "PASS"}),
         "rejected_by": sorted({s.get("verifier_name") for s in on_it if s.get("verdict") == "FAIL"}),
+        "verification": _evidence.verification(hyp, stamps),
     }
+    if hyp.get("rank_basis"):
+        out["rank_basis"] = hyp["rank_basis"]
+    return out
 
 
 def finding(category, state):
@@ -806,7 +837,14 @@ def finding(category, state):
     if not hyps:
         return None
     answers = [_answer(category, h, stamps) for h in hyps]
-    return {"status": state.get("status"), "best": answers[0], "alternatives": answers[1:]}
+    contradicted = [a for a in answers if a["verification"]["contradicted"]]
+    return {"status": state.get("status"), "best": answers[0], "alternatives": answers[1:],
+            # Not a ranking: whether any candidate survived the checks. When
+            # every one was contradicted none is served as "verified" -- the
+            # best is just the least-bad by score.
+            "checks": {"contradicted_candidates": len(contradicted),
+                       "all_contradicted": bool(answers) and len(contradicted) == len(answers),
+                       "conflicts": sorted({p for a in answers for p in a["verification"]["conflicts"]})}}
 
 
 def _key_order(kind):
@@ -815,7 +853,7 @@ def _key_order(kind):
     return lambda k: (0, k)
 
 
-def function_view(boards, binary=None):
+def function_view(boards, binary=None, verification=None):
     """The view of a binary in the known categories.
 
     ``boards`` maps category -> {item_key: item state}, as stored on the
@@ -827,7 +865,13 @@ def function_view(boards, binary=None):
       record per function address joining every per-function category, in
       address order;
     * ``items``: the other categories (addresses, symbols, properties),
-      ``{category: [{"key", **finding}]}`` in key order."""
+      ``{category: [{"key", **finding}]}`` in key order.
+
+    Each answer carries ``verification`` (evidence.verification): what was
+    checked, with what effect. ``verification`` (the argument) is the plan's
+    verification progress, reported as the view's ``verification``: while it
+    is still running, an answer with no checks yet is ``pending`` rather than
+    ``absent``."""
     by_address, items = {}, {}
     binary_id = (binary or {}).get("id")
     for category, cat in CATEGORIES.items():
@@ -847,6 +891,11 @@ def function_view(boards, binary=None):
     for category, found in items.items():
         order = _key_order(CATEGORIES[category].item)
         found.sort(key=lambda f: order(f["key"]))
+    if verification and verification.get("state") in ("pending", "running"):
+        for f in [f for fs in by_address.values() for f in fs.values()] + [f for fs in items.values() for f in fs]:
+            for answer in [f["best"]] + f["alternatives"]:
+                if answer["verification"]["state"] == "absent":
+                    answer["verification"]["state"] = "pending"
     return {
         "view_version": VIEW_VERSION,
         "format_version": FORMAT_VERSION,
@@ -854,4 +903,5 @@ def function_view(boards, binary=None):
         "functions": [{"address": a, "findings": by_address[a]}
                       for a in sorted(by_address, key=lambda a: int(a, 16))],
         "items": items,
+        "verification": verification or {"state": "unknown"},
     }

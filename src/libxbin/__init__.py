@@ -1,5 +1,7 @@
 """libxbin: Python client library for xbin binary analysis blackboard orchestrator."""
 
+import os
+
 from .client import XbinClient, AnalysisJob
 from .exceptions import (
     XbinError,
@@ -22,6 +24,9 @@ from .models import (
     LLMStatus,
     Binary,
     Answer,
+    Check,
+    Verification,
+    VerificationProgress,
     Finding,
     Function,
     FunctionView,
@@ -33,7 +38,7 @@ from .models import (
 __version__ = "0.2.0"
 
 def connect(
-    url: str = "http://localhost:8000",
+    url: str = os.getenv("XBIN_URL", "http://localhost:8000"),
     grpc_target: str = "localhost:50051",
     auto_spawn: bool = False,
 ) -> XbinClient:
@@ -67,6 +72,9 @@ __all__ = [
     "Plan",
     "PlanStep",
     "Answer",
+    "Check",
+    "Verification",
+    "VerificationProgress",
     "Finding",
     "Function",
     "FunctionView",

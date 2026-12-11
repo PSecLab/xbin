@@ -134,7 +134,8 @@ The `xbin-report` command is a complete example built only on this.
 | `job.wait_for_results(timeout=60)` | Blocks until results populate on blackboard |
 | `client.get_blackboard(category)` | Returns a dictionary of `BlackboardItem` objects for a category |
 | `client.get_cfg(item_key)` | Returns `ConsensusCFG` with nodes & edges of the function at `item_key` (one graph per function) |
-| `client.functions(binary_id=None)` | Returns a `FunctionView`: one `Function` per address with every known category's `Finding` (best claim, alternatives, status, producers, verifiers), standard fields only. **Build downstream analyses on this.** See [Reading results](result_formats.md#reading-results) |
+| `client.functions(binary_id=None)` | Returns a `FunctionView`: one `Function` per address with every known category's `Finding` (best claim, alternatives, status, producers, verifiers), standard fields only. Each `Answer` carries `verification` (a `Verification`: state, supported / contradicted properties, conflicts, and each `Check` with its scope, method, effect and summary), its served `payload` and `base_score`; `Finding.all_contradicted` says when no candidate survived the checks. **Build downstream analyses on this.** See [Reading results](result_formats.md#reading-results) and [Verification](verification.md) |
+| `client.wait_for_verification(binary_id=None, timeout=3600)` | Block until the producers are done and verification has drained or stopped (`Plan.verification`: `VerificationProgress`) |
 | `client.binaries()` | Returns `(current binary id, [Binary])`; a binary's id is the sha256 of its bytes |
 | `client.get_standards()` | Returns the known categories' [standard result formats](result_formats.md) as the orchestrator enforces them |
 | `client.get_function_boundaries()` | Returns a list of sorted `FunctionBoundary` objects |

@@ -56,6 +56,15 @@ In `XbinOrchestratorServicer.PostResult` / `SubmitVerification` / `UpdateRank`:
   their score gap is `<= MARGIN_THRESHOLD` (0.05); otherwise `RESOLVED`.
 - Verifiers attach immutable stamps and never touch scores. Rankers are the only
   thing allowed to set a score or reorder.
+- Verification identity lives in `evidence.py` (receipts, check identity,
+  payload digests, analysis context, the per-answer `verification` summary)
+  and the handlers enforce it under the item lock: stamps and ranks carry the
+  `binary_id` / `context_id` they were computed for and are rejected as stale
+  when the item moved on; ranks also carry `expected_revision`. Items keep
+  `revision` (every content change but ranks), each hypothesis keeps
+  `payloads` / `producer_payload` / `selected_payload` / `base_score`, and
+  stamps that relied on another item's answer go stale when it changes
+  (`xbin:deps:*` reverse index). See `docs/verification.md`.
 - Every write to an `xbin:bb:` item is a read-modify-write of one JSON blob on a
   threaded gRPC server: do it inside `with _item_lock(bb_key):`, publishing the
   event before releasing, or concurrent posts silently lose hypotheses.

@@ -239,6 +239,24 @@ class PlanStep:
     mode: Optional[str] = None
     consumes: List[str] = field(default_factory=list)
     refines: Optional[bool] = None
+    # Verifiers: how their latest verification drain went (``round``,
+    # ``state``, ``outcome``: complete / partial / unavailable / failed /
+    # stopped / event_driven, and ``coverage`` counts).
+    verify: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class VerificationProgress:
+    """Where verification of a plan stands, apart from producer completion.
+    ``state``: not_planned, pending, running, drained (every verifier
+    finished its budgeted checks) or partial (some stopped, ran out of
+    budget or were unavailable). ``outcomes``: verifier -> outcome."""
+    state: str = "unknown"
+    outcomes: Dict[str, Optional[str]] = field(default_factory=dict)
+
+    @property
+    def finished(self) -> bool:
+        return self.state in ("drained", "partial", "not_planned")
 
 
 @dataclass
@@ -255,6 +273,8 @@ class Plan:
     unserved: Dict[str, str] = field(default_factory=dict)
     requested: List[str] = field(default_factory=list)
     facts: Dict[str, Any] = field(default_factory=dict)
+    producers_complete: bool = False
+    verification: VerificationProgress = field(default_factory=VerificationProgress)
 
     @property
     def complete(self) -> bool:
@@ -265,9 +285,61 @@ class Plan:
 
 
 @dataclass
+class Check:
+    """One verifier check of an answer: the proposition it tested
+    (``property``), over what (``scope``: claim, subclaim, payload, field or
+    artifact), how (``method``), and what that meant for the claim
+    (``effect``: support, contradiction, diagnostic, none). ``conditional``
+    results depend on an unproven assumption; ``legacy`` stamps carry no
+    identity and are shown, never counted; ``stale`` ones relied on a fact
+    that has since changed."""
+    verifier: str
+    verdict: str
+    check_id: Optional[str] = None
+    property: Optional[str] = None
+    scope: Dict[str, Any] = field(default_factory=dict)
+    method: Optional[str] = None
+    effect: Optional[str] = None
+    summary: str = ""
+    reason_code: Optional[str] = None
+    assumptions: List[str] = field(default_factory=list)
+    payload: Optional[str] = None
+    witness: bool = False
+    conditional: bool = False
+    legacy: bool = False
+    stale: bool = False
+    origin: Optional[str] = None
+    coverage: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class Verification:
+    """What has been checked about one answer. ``state``: absent, pending,
+    unavailable, partial, complete, stale or legacy. ``supported`` and
+    ``contradicted`` list the claim properties with usable support or
+    contradiction; ``conflicts`` those with both. Not a score: ``RESOLVED``
+    and ``score`` are rankings, this is evidence."""
+    state: str = "absent"
+    supported: List[str] = field(default_factory=list)
+    contradicted: List[str] = field(default_factory=list)
+    conflicts: List[str] = field(default_factory=list)
+    payload_failures: List[str] = field(default_factory=list)
+    counts: Dict[str, int] = field(default_factory=dict)
+    checks: List[Check] = field(default_factory=list)
+
+    @property
+    def refuted(self) -> bool:
+        return bool(self.contradicted)
+
+
+@dataclass
 class Answer:
     """One claim about a function: ``claim`` holds the category's standard
-    fields only (e.g. ``{"known_function": "memcpy", "library": "libc"}``)."""
+    fields only (e.g. ``{"known_function": "memcpy", "library": "libc"}``).
+    ``payload`` is the exact producer payload served (``payload_variants``
+    distinct ones share this claim); ``base_score`` is the producers' own
+    score before any ranker. ``verified_by`` / ``rejected_by`` only say who
+    stamped PASS / FAIL -- read ``verification`` for what was checked."""
     id: str
     claim: Dict[str, Any]
     score: float
@@ -275,6 +347,11 @@ class Answer:
     producers: List[str] = field(default_factory=list)
     verified_by: List[str] = field(default_factory=list)
     rejected_by: List[str] = field(default_factory=list)
+    base_score: Optional[float] = None
+    payload: Optional[str] = None
+    payload_variants: int = 1
+    verification: Verification = field(default_factory=Verification)
+    rank_basis: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -285,10 +362,18 @@ class Finding:
     status: str
     best: Answer
     alternatives: List[Answer] = field(default_factory=list)
+    # contradicted_candidates, all_contradicted, conflicts
+    checks: Dict[str, Any] = field(default_factory=dict)
 
     @property
     def disputed(self) -> bool:
         return self.status == "CONFLICTED"
+
+    @property
+    def all_contradicted(self) -> bool:
+        """Every candidate has a usable contradiction: ``best`` is only the
+        least-bad by score, not a verified answer."""
+        return bool(self.checks.get("all_contradicted"))
 
 
 @dataclass
@@ -409,6 +494,7 @@ class FunctionView:
     view_version: int = 1
     format_version: int = 1
     items: Dict[str, List[Item]] = field(default_factory=dict)
+    verification: VerificationProgress = field(default_factory=VerificationProgress)
 
     def __getitem__(self, address: str) -> Function:
         return self._index()[address]

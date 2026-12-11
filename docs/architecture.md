@@ -97,8 +97,9 @@ registering twice.
 
 - Known categories have a [standard result format](result_formats.md), checked on every post: the item key is the function's address (canonicalized, so spellings of one address meet on one item) and `data` carries a *claim*. A result that breaks it is rejected (`XBIN_SCHEMA_MODE=warn`: accepted and flagged).
 - Each upload is identified by the sha256 of its bytes (`xbin:binaries`, `xbin:current_binary`). The SDK sends the id of the binary its worker is handling with every result, and the item records it as `binary_id`; a result about a different binary supersedes the item. `GET /api/v1/functions` serves one binary's results as a per-function view in standard fields only ([Reading results](result_formats.md#reading-results)).
-- A hypothesis `id` is `sha256(sorted-json of its claim)[:12]` → backends making the same claim, whatever their evidence, share one hypothesis as its `producers`. In a category with no standard the whole `data` is the claim. Each producer contributes `confidence * weight`, where the weight is the backend's declared `weight` (see the manifest below; unknown backends fall back to `0.5`), kept per producer in `support`. **Agreement is evidence:** the score is `1 - prod(1 - s)` over `support`, so one producer keeps its own score and each further tool making the same claim raises it, never past 1. A producer whose payload differs (its own evidence for the same claim) is kept under `evidence`. A score a ranker has set (`ranked`) is not rescored by later agreement.
-- **Verifiers**: submit immutable stamps containing `target_id`, `verifier_name`, `verifier_version`, `verdict` (`PASS`/`FAIL`/`ABSTAIN`), optional `confidence`, `evidence`, and `timestamp`. Stamps are stored under `verifications` separately from `hypotheses` and never mutate hypothesis scores or ordering. Verification targets must be explicit immutable IDs (the `"TOP"` alias is rejected).
+- A hypothesis `id` is `sha256(sorted-json of its claim)[:12]` → backends making the same claim, whatever their evidence, share one hypothesis as its `producers`. In a category with no standard the whole `data` is the claim. Each producer contributes `confidence * weight`, where the weight is the backend's declared `weight` (see the manifest below; unknown backends fall back to `0.5`), kept per producer in `support`. **Agreement is evidence:** the score is `1 - prod(1 - s)` over `support`, so one producer keeps its own score and each further tool making the same claim raises it, never past 1. A producer whose payload differs (its own evidence for the same claim) is kept as a payload variant. A score a ranker has set (`ranked`) is not rescored by later agreement.
+- **Verifiers**: submit immutable stamps containing `target_id`, `verifier_name`, `verifier_version`, `verdict` (`PASS`/`FAIL`/`ABSTAIN`), optional `confidence`, `evidence`, and `timestamp`. Stamps are stored under `verifications` separately from `hypotheses` and never mutate hypothesis scores or ordering. Verification targets must be explicit immutable IDs (the `"TOP"` alias is rejected). A stamp is bound to the binary, analysis context and payload it checked and carries a versioned receipt; stale, duplicate and identity-free stamps are handled as described in [Verification](verification.md).
+- Each distinct producer payload under a claim is kept (`payloads`, `producer_payload`, `selected_payload`); `base_score` keeps the producers' own score next to any ranked `score`; every content change increments the item's `revision`.
 - Status is `CONFLICTED` when the top two hypotheses make different claims and their score gap is `<= MARGIN_THRESHOLD` (0.05); otherwise `RESOLVED`. In a category that is not compared (renderings, e.g. decompilations) it is always `RESOLVED`: each result is an alternative.
 - **Rankers**: are the only components allowed to override hypothesis scores or ordering, via `update_rank`.
 
@@ -127,9 +128,13 @@ analyse (`[accepts]`) in their manifest.
    replay, because the SDK subscribes before it registers. A verifier or ranker
    that joins late gets `mode: review` and sees the board as if each result had
    just been posted.
-5. **Refine.** When every producer has finished, the board is examined for
-   items that are `conflicted`, `failed_verification` (a verifier stamped the
-   leading claim FAIL), or `uncorroborated` (one tool's claim although other
+5. **Verify.** When every producer has finished a round, each live verifier
+   drains its checks for the binary (`mode: verify`) within its budget and
+   reports `complete`, `partial`, `unavailable` or `failed`
+   ([Verification](verification.md#the-verify-phase)).
+6. **Refine.** Then the board is examined for
+   items that are `conflicted`, `failed_verification` (the leading claim has a
+   usable contradiction, whatever else passed), or `uncorroborated` (one tool's claim although other
    tools of the category ran). Each producer of the category gets one batch
    (`mode: refine`, `on_refine(binary_path, items)`) -- uncorroborated items
    only to the tools that did not make the claim. A re-examination that
@@ -140,7 +145,7 @@ analyse (`[accepts]`) in their manifest.
    compared (renderings such as decompilations, see
    [Result formats](result_formats.md)) are never refined: there is nothing
    for another tool to confirm.
-6. **Complete.** `phase: complete` and a `PLAN_COMPLETE` event. A planned
+7. **Complete.** `phase: complete` and a `PLAN_COMPLETE` event. A planned
    plugin that never registers or never acknowledges its dispatch
    (`XBIN_START_TIMEOUT`, 3600 s), or a worker that goes silent mid-run
    (`XBIN_WORKER_TIMEOUT`, 60 s), is marked failed so the plan can finish.

@@ -53,9 +53,14 @@ Used exclusively by **Verifier plugins** to attach immutable verification stamps
     - `evidence` (string): Explanation or evidence text.
     - `backend_name` (string): The identity of the Verifier plugin.
     - `verifier_version` (string): Version string of the Verifier plugin.
+    - `binary_id`, `context_id` (string): the binary and analysis context the check was created for. A stamp whose item now describes another binary or context is rejected as stale. Empty: a legacy, identity-free stamp (kept, never counted).
+    - `payload_digest` (string): the exact producer payload checked, when the check read fields beyond the shared claim; it must be one of the hypothesis's payloads.
+    - `evidence` should carry a versioned receipt (`schema_version: 1`); see [Verification](verification.md#receipts). A receipt claiming version 1 that is malformed is rejected.
 - **Response (`SubmitVerificationResponse`)**:
-    - `accepted` (bool): True if the stamp was recorded.
+    - `accepted` (bool): True if the stamp was recorded (or is an exact duplicate).
     - `error_message` (string): Reason for rejection if accepted is False.
+    - `duplicate` (bool): the same check (identity and verdict) was already recorded; nothing was added.
+    - `stale` (bool): rejected because the item moved on.
 
 ### 5. `UpdateRank`
 Used exclusively by **Ranker plugins** to dynamically override the consensus score of an existing hypothesis based on custom heuristics. Rankers are the ONLY components allowed to calculate or modify scores and ordering.
@@ -66,8 +71,16 @@ Used exclusively by **Ranker plugins** to dynamically override the consensus sco
     - `target_hypothesis_id` (string): The specific hypothesis ID to modify.
     - `new_score` (float): The newly calculated rank score.
     - `backend_name` (string): The identity of the Ranker issuing the update.
+    - `binary_id`, `context_id` (string), `expected_revision` (optional int64): what the computation read. A rank for an item that now describes another binary, or computed from an older revision, is rejected as stale.
+    - `selected_payload` (string): the payload digest the standard view should serve for this hypothesis.
+    - `basis` (string, JSON): why, shown to consumers as `rank_basis`.
 - **Response (`UpdateRankResponse`)**:
     - `accepted` (bool): True if the score was successfully updated.
+    - `error_message` (string), `stale` (bool): why not.
+
+`WorkReport` (from `ReportWork`) also carries, for a `verify` run, `outcome`
+(`complete`, `partial`, `unavailable`, `failed`, `event_driven`) and `coverage`
+(JSON counts). See [Verification](verification.md#the-verify-phase).
 
 ---
 

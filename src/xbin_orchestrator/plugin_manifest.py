@@ -158,6 +158,60 @@ def manifest_accepts(manifest):
             for field in ("formats", "arches")}
 
 
+# Verification profiles (docs/verification.md): what a verifier may spend.
+# best_effort is the default: bounded substantive checks with installed
+# adapters. preflight only establishes applicability -- it never runs
+# execution or solver work and its results carry no semantic weight.
+VERIFY_PROFILES = {
+    "preflight":   {"budget_seconds": 5.0,   "check_seconds": 0.1, "max_candidates": 3, "solver": False},
+    "best_effort": {"budget_seconds": 60.0,  "check_seconds": 5.0, "max_candidates": 3, "solver": False},
+    "extended":    {"budget_seconds": 600.0, "check_seconds": 30.0, "max_candidates": 8, "solver": False},
+}
+
+
+def manifest_verification(manifest, name=None):
+    """A verifier's ``[verification]`` declaration with the profile's defaults
+    filled in: ``{"profile", "budget_seconds", "check_seconds",
+    "max_candidates", "solver", "requires", "enabled"}``. The operator can
+    force a profile for every verifier (``XBIN_VERIFY_PROFILE``), turn solver
+    use on (``XBIN_VERIFY_SOLVER=1``) and disable verifiers by name
+    (``XBIN_VERIFY_DISABLE=a,b``)."""
+    section = manifest.get("verification")
+    section = section if isinstance(section, dict) else {}
+    profile = (os.getenv("XBIN_VERIFY_PROFILE") or str(section.get("profile") or "best_effort")).strip().lower()
+    if profile not in VERIFY_PROFILES:
+        profile = "best_effort"
+    out = dict(VERIFY_PROFILES[profile], profile=profile)
+    if not os.getenv("XBIN_VERIFY_PROFILE"):
+        for field in ("budget_seconds", "check_seconds"):
+            try:
+                if section.get(field) is not None:
+                    out[field] = max(0.0, float(section[field]))
+            except (TypeError, ValueError):
+                pass
+        try:
+            if section.get("max_candidates") is not None:
+                out["max_candidates"] = max(1, int(section["max_candidates"]))
+        except (TypeError, ValueError):
+            pass
+        out["solver"] = bool(section.get("solver", out["solver"]))
+    if os.getenv("XBIN_VERIFY_SOLVER", "").strip().lower() in ("1", "true", "yes"):
+        out["solver"] = True
+    out["requires"] = [str(v) for v in _as_list(section.get("requires")) if str(v).strip()]
+    disabled = {n.strip() for n in os.getenv("XBIN_VERIFY_DISABLE", "").split(",") if n.strip()}
+    out["enabled"] = bool(section.get("enabled", True)) and (name or manifest.get("name")) not in disabled
+    return out
+
+
+def verification_env(decl):
+    """The environment a verifier container gets from its declaration."""
+    return {"XBIN_VERIFY_PROFILE": decl["profile"],
+            "XBIN_VERIFY_BUDGET_S": str(decl["budget_seconds"]),
+            "XBIN_VERIFY_CHECK_S": str(decl["check_seconds"]),
+            "XBIN_VERIFY_MAX_CANDIDATES": str(decl["max_candidates"]),
+            "XBIN_VERIFY_SOLVER": "1" if decl["solver"] else "0"}
+
+
 def manifest_mounts(manifest, cache_dir):
     """Yield ``(host_path, container_path)`` for each declared cache mount.
 

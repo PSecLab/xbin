@@ -12,6 +12,7 @@ something the view does not carry, the standard is missing it.
     xbin-report --load a.out.json       # report a saved export, offline
 """
 import argparse
+import os
 import json
 import sys
 from dataclasses import asdict
@@ -95,9 +96,40 @@ def _notes(f: Function) -> str:
             notes.append(f"{label} disputed ({1 + len(finding.alternatives)} claims)")
         elif finding.alternatives:
             notes.append(f"{label}: {len(finding.alternatives)} weaker claim(s)")
-        if finding.best.rejected_by:
-            notes.append(f"{label} rejected by {len(finding.best.rejected_by)} verifier(s)")
+        v = finding.best.verification
+        if finding.all_contradicted:
+            notes.append(f"{label}: every claim contradicted by checks")
+        elif v.contradicted:
+            notes.append(f"{label} contradicted ({', '.join(v.contradicted)})")
+        elif v.supported:
+            notes.append(f"{label} checks passed ({', '.join(v.supported)})")
+        elif v.state in ("partial", "unavailable") and v.checks:
+            notes.append(f"{label} checks {v.state}")
+        if v.conflicts:
+            notes.append(f"{label} conflicting evidence ({', '.join(v.conflicts)})")
     return "; ".join(notes)
+
+
+def _verification_line(view: FunctionView) -> Optional[str]:
+    """How much was checked, never "verified": counts of answers whose claim
+    has passing checks, contradictions, or checks that could not decide."""
+    passed = contradicted = undecided = 0
+    for f in view.functions:
+        for finding in f.findings.values():
+            v = finding.best.verification
+            passed += bool(v.supported and not v.contradicted)
+            contradicted += bool(v.contradicted)
+            undecided += v.state in ("partial", "unavailable") and not v.supported and not v.contradicted
+    for found in view.items.values():
+        for it in found:
+            v = it.finding.best.verification
+            passed += bool(v.supported and not v.contradicted)
+            contradicted += bool(v.contradicted)
+            undecided += v.state in ("partial", "unavailable") and not v.supported and not v.contradicted
+    if not (passed or contradicted or undecided) and view.verification.state in ("unknown", "not_planned"):
+        return None
+    return (f"checks  {passed} answers with passing checks, {contradicted} contradicted, "
+            f"{undecided} undecided (verification {view.verification.state})")
 
 
 def _agreement(f: Function) -> str:
@@ -112,7 +144,7 @@ def render(view: FunctionView, functions: Optional[List[Function]] = None) -> st
     lines = []
     b = view.binary
     lines.append(f"binary  {b.filename}  sha256 {b.id[:16]}...  ({b.size} bytes)" if b else "binary  (unknown)")
-    for extra in (_properties_line(view), _items_line(view)):
+    for extra in (_properties_line(view), _items_line(view), _verification_line(view)):
         if extra:
             lines.append(extra)
     lines.append(f"{s['functions']} functions; " + ", ".join(
@@ -139,7 +171,8 @@ def render(view: FunctionView, functions: Optional[List[Function]] = None) -> st
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="xbin-report", description=__doc__.split("\n\n")[0])
-    ap.add_argument("--url", default="http://localhost:8000", help="orchestrator REST URL")
+    ap.add_argument("--url", default=os.getenv("XBIN_URL", "http://localhost:8000"),
+                    help="orchestrator REST URL (default: $XBIN_URL or http://localhost:8000)")
     ap.add_argument("--binary", default=None, help="binary id (sha256); default: the current upload")
     ap.add_argument("--load", default=None, help="report a saved --json export instead of asking the orchestrator")
     ap.add_argument("--json", action="store_true", help="print the view as JSON (an export --load can read)")
